@@ -517,7 +517,14 @@
       "acefw_calib_intro": "The ace2k flasher reads each unit's factory calibration before the first write and saves it here. The unit keeps it itself; this is the backup copy.",
       "acefw_calib_dl": "Download",
       "bg_initial": "Background load at print start",
-      "bg_initial_label": "Load at print start in the background (every second head loads while the one before it loads normally)"
+      "bg_initial_label": "Load at print start in the background (every second head loads while the one before it loads normally)",
+      "chain_label": "ACE 2 daisy chain (several units on one cable)",
+      "chain_note_chained": "cannot be switched off while units are chained",
+      "chain_note_no_driver": "needs the ACE 2 driver",
+      "acefw_chained": "daisy-chained",
+      "acefw_chain_on": "on the daisy chain",
+      "acefw_chained_hint": "A daisy-chained unit cannot be flashed: connect it alone on its cable, switch the ACE 2 daisy chain off (Devices) and restart the firmware.",
+      "acefw_chain_on_hint": "With the ACE 2 daisy chain on, no ACE 2 can be flashed: switch the chain off (Devices) and restart the firmware."
     },
     "dialog": {
       "load_already_loaded_title": "T{slot} is already loaded",
@@ -1612,6 +1619,11 @@
     "driver_printing": "[multiACE] Drivers cannot be switched while printing",
     "unit_forget_connected": "[multiACE] Unit {unit} is connected - remove it from its place instead (PLACE=NONE)",
     "unit_forgotten": "[multiACE] Unit {unit} forgotten (place, removed list and parked state cleared)",
-    "found_fewer_than_count": "[multiACE] Found {count} of {expected} unit(s) at startup - the rest joins when it appears on the bus"
+    "found_fewer_than_count": "[multiACE] Found {count} of {expected} unit(s) at startup - the rest joins when it appears on the bus",
+    "chain_enabled": "[multiACE] ACE 2 daisy chain switched on - restart the firmware to apply",
+    "chain_disabled": "[multiACE] ACE 2 daisy chain switched off - restart the firmware to apply",
+    "chain_printing": "[multiACE] The ACE 2 daisy chain cannot be switched while printing",
+    "chain_needs_driver": "[multiACE] The ACE 2 daisy chain needs the ACE 2 driver - switch the driver on first",
+    "chain_off_chained": "[multiACE] The ACE 2 daisy chain cannot be switched off: {count} cable(s) still carry more than one unit. Connect each unit alone on its cable first"
   }
 }
