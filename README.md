@@ -38,7 +38,7 @@ Send a sliced file from OrcaSlicer straight to the printer and assign it in the 
 
 ## What's new in 1.97 pre-release
 
-### multiACE+ plugin for OrcaSlicer
+### multiACE+ plugin for OrcaSlicer (1.94 feature)
 New: send and assign straight from OrcaSlicer, see [What makes it multiACE+](#what-makes-it-multiace). Needs multiACE+ 1.94 or newer.
 
 For developers who want to build or update their own integration, the interface is documented here:
@@ -56,7 +56,7 @@ For developers who want to build or update their own integration, the interface 
 - Parallel background load for ace2k in multi mode.
 - Parallel eject per ace2k unit: all unloaded spools of a unit eject at the same time. ACE 2 and CFS Nano eject in one continuous move.
 
-### Firmware flashing (thanks to @Tareku99)
+### Firmware flashing (thanks to @Tareku99) (1.94 feature)
 The ACE firmware flash in the Devices tab is simpler now: each unit flashes from its own card, shows the progress there, and an unplugged unit can be forgotten right next to its name.
 
 ### Other improvements
