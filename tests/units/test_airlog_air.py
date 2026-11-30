@@ -109,11 +109,23 @@ def test_normal_window_resets_the_run():
     assert s.alerts == []
 
 
-def test_head_away_resets_the_run():
+def test_long_absence_resets_the_run():
     s = Stub()
-    t = feed(s, 0, [(300, 6, 3.0), (300, 6, 3.0)])
-    feed(s, 0, [(300, 6, 3.0), (300, 6, 3.0)], t0=t + 300)
-    assert s.alerts == []
+    feed(s, 0, [(300, 6, 3.0)] * 4, coil=(1000000.0, 1000300.0))
+    assert 0 in s._airlog_air_run
+    feed(s, 0, [(300, 6, 3.0)], t0=100.0 + R.AIRLOG_AIR_KEEP_S + 100,
+         coil=(1000000.0, 1000300.0))
+    assert s._airlog_air_run.get(0, 0) == 0
+
+
+def test_short_visits_add_up():
+    # 2026-11-27 head 3: active for 2-3 windows, away ~70 s, printing air.
+    s = Stub()
+    t = 100.0
+    for _ in range(4):
+        feed(s, 0, [(300, 6, 3.0)] * 3, t0=t, coil=(1000000.0, 1000300.0))
+        t += 36 + 70
+    assert [e[0] for e in s.events] == ['airlog_air']
 
 
 def test_swap_window_is_not_counted():
@@ -176,3 +188,34 @@ def test_air_never_pauses():
     feed(s, 1, DRY)
     assert [e[0] for e in s.events] == ['airlog_air']
     assert s.alerts == [] and s.pauses == []
+
+
+def _low(stub, head, dips, t0=100.0):
+    t = t0
+    for dip in dips:
+        stub._airlog_low_eval(head, dip, t, False)
+        t += 12.0
+    return stub._airlog_low.get(head, {}).get('run', 0)
+
+
+def test_low_back_pressure_counts_two_windows(caplog):
+    # 2026-11-27 held spool, head 1: normal dip ~11000-12500, held 6216 / 4855
+    s = Stub()
+    with caplog.at_level('WARNING'):
+        assert _low(s, 0, [11000, 12000, 11500, 12500, 11200, 12100,
+                           11900, 12300, 6000, 4855]) == 2
+    assert 'low back-pressure episode head=0' in caplog.text
+
+
+def test_low_needs_a_baseline_and_resets():
+    s = Stub()
+    assert _low(s, 0, [3000, 3000, 3000]) == 0       # no median yet
+    s = Stub()
+    assert _low(s, 0, [11000] * 8 + [4000, 11000]) == 0
+
+
+def test_low_windows_stay_out_of_the_median():
+    s = Stub()
+    _low(s, 0, [11000] * 8 + [4000] * 6)
+    vals = [x[1] for x in s._airlog_low[0]['base']]
+    assert min(vals) == 11000

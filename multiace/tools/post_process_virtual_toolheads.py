@@ -386,7 +386,8 @@ def match_colors_to_slots(color_names, live_slots, num_heads=4,
                           strict_color=False,
                           fuzzy_max_distance=None,
                           nozzle_groups=None,
-                          head_of_ace=None):
+                          head_of_ace=None,
+                          filament_subtypes=None):
     """Build a remap {original_T -> synthetic_T} for the rewrite formula
     (ace = T // num_heads, slot = T % num_heads), choosing the physical
     slot whose colour best matches the slicer's colour for that T.
@@ -421,6 +422,17 @@ def match_colors_to_slots(color_names, live_slots, num_heads=4,
       'loose_mat':  bool  (always False; kept for API compatibility),
     }."""
     filament_types = filament_types or {}
+    # Sub-types (support, matte, ...): with the same material and colour the
+    # slot of the same sub-type goes first; a slot whose known sub-type
+    # differs from a known slicer sub-type comes last. Unknown on either
+    # side = no preference, as before.
+    t_sub = {t: subtype_key(v) for t, v in (filament_subtypes or {}).items()}
+
+    def _sub_score(t, sm):
+        a, b = t_sub.get(t, ""), sm.get("sub", "")
+        if a and b:
+            return 2 if a == b else 0
+        return 1
 
     def _hex_to_rgb(s):
         s = (s or '').strip().lower().lstrip('#')
@@ -458,6 +470,7 @@ def match_colors_to_slots(color_names, live_slots, num_heads=4,
             'slot':  s,
             'color': c,
             'mat':   (s.get('material') or '').lower(),
+            'sub':   subtype_key(s.get('subtype')),
             'name':  name, 'base': base, 'canon': canon,
             'rgb':   _hex_to_rgb(c) if c else None,
         })
@@ -504,24 +517,37 @@ def match_colors_to_slots(color_names, live_slots, num_heads=4,
 
     def _match_pass(tier_name, strict_mat, predicate):
         """Iterate all currently-pending T-indices, in T-order. For
-        each, claim the first unclaimed slot satisfying `predicate`."""
-        for t in list(pending):
-            tm = t_meta[t]
-            chosen = None
-            for sm in _candidate_slots(t, strict_mat):
-                if predicate(tm, sm):
-                    chosen = sm
-                    break
-            if chosen is None:
+        each, claim the first unclaimed slot satisfying `predicate`. A
+        T with a known sub-type first takes a slot of the same sub-type
+        (before any T claims a slot in this tier), then the rest go by
+        sub-type score, the first slot of the best score."""
+        for exact in (True, False):
+            for t in list(pending):
+                if exact and not t_sub.get(t):
+                    continue
+                _claim(t, tier_name, strict_mat, predicate, exact)
+
+    def _claim(t, tier_name, strict_mat, predicate, exact):
+        tm = t_meta[t]
+        chosen, best = None, -1
+        for sm in _candidate_slots(t, strict_mat):
+            if not predicate(tm, sm):
                 continue
-            s = chosen['slot']
-            used.add((s['ace'], s['slot']))
-            info[t] = {
-                'tier': ('loose_' + tier_name) if not strict_mat else tier_name,
-                'slot': s,
-                'loose_mat': (not strict_mat) and bool(tm['mat']),
-            }
-            pending.remove(t)
+            sc = _sub_score(t, sm)
+            if exact and sc != 2:
+                continue
+            if sc > best:
+                chosen, best = sm, sc
+        if chosen is None:
+            return
+        s = chosen['slot']
+        used.add((s['ace'], s['slot']))
+        info[t] = {
+            'tier': ('loose_' + tier_name) if not strict_mat else tier_name,
+            'slot': s,
+            'loose_mat': (not strict_mat) and bool(tm['mat']),
+        }
+        pending.remove(t)
 
     def _fuzzy_predicate(tm, sm):
         if fuzzy_max_distance is None:
@@ -571,7 +597,7 @@ def match_colors_to_slots(color_names, live_slots, num_heads=4,
         tm = t_meta[t]
         t_mat = (tm.get('mat') or '').strip().lower()
         allowed = nozzle_groups.get(t) if nozzle_groups else None
-        chosen = None
+        chosen, best = None, -1
         for sm in slot_meta:
             s = sm['slot']
             if (s['ace'], s['slot']) in used:
@@ -580,8 +606,9 @@ def match_colors_to_slots(color_names, live_slots, num_heads=4,
                 continue
             if t_mat and sm['mat'] and sm['mat'] != t_mat:
                 continue
-            chosen = sm
-            break
+            sc = _sub_score(t, sm)
+            if sc > best:
+                chosen, best = sm, sc
         if chosen is None:
             continue
         s = chosen['slot']
@@ -700,7 +727,7 @@ def _all_ace_slots(ace_head_of_ace, num_slots=4):
 
 def compute_head_mode_layout(slicer_colors, slicer_types, pinned_heads,
                              ace_slots, ace_head_of_ace, fuzzy_max_distance=None,
-                             nozzle_groups=None):
+                             nozzle_groups=None, filament_subtypes=None):
     """Head-mode layout: K ACE-driven heads each print colours multiplexed via
     slot-swaps on THEIR OWN ACE (each ACE head is wired to exactly one ACE); the
     feeder heads are PINNED to a single fixed colour each (no swap).
@@ -791,7 +818,9 @@ def compute_head_mode_layout(slicer_colors, slicer_types, pinned_heads,
         filament_types=rest_types, strict_color=False,
         fuzzy_max_distance=fuzzy_max_distance,
         nozzle_groups=nozzle_groups,
-        head_of_ace=(None if multi else head_of_ace))
+        head_of_ace=(None if multi else head_of_ace),
+        filament_subtypes={t: v for t, v in (filament_subtypes or {}).items()
+                           if t in rest_colors})
     for t, entry in info.items():
         s = entry.get('slot')
         if s is None:
@@ -1715,7 +1744,9 @@ BG_INITIAL_LOAD = True
 # G-code keeps its cooldowns before cleaning, homing and probing.
 # 13: multi: a start G-code pre-extrude ahead of the auto-load block moves
 # behind the loads (it primed a head the block had not loaded yet).
-PP_FORMAT_VERSION = 13
+# 14: a background swap for a cutter head gets ACE_CUT_HEAD before the
+#     T that releases the head.
+PP_FORMAT_VERSION = 14
 
 # Written by both rewrites right after the pre-body tool select. A one-colour
 # export has no tool change in the body (Orca writes no change_filament_gcode
@@ -2129,7 +2160,7 @@ def _scan_body_tools(in_path):
 def rewrite_head_mode_to_file(in_path, out_path, assignment, ace_head=None,
                               progress=None, pickup_cleaning=False,
                               copies=None, bg_heads=None, bg_stamps=True,
-                              bg_units=None):
+                              bg_units=None, cut_heads=None):
     """Streaming head-mode rewrite of the ORIGINAL slicer gcode. Each slicer
     T<n> is rewritten per `assignment` (compute_head_mode_layout):
       - 'pin' -> T<pin_head>                       (feeder head, no swap)
@@ -2158,7 +2189,13 @@ def rewrite_head_mode_to_file(in_path, out_path, assignment, ace_head=None,
     `bg_units` (multi topology): the MMUs a background swap may move - one
     unit feeds several heads there, so only lane-concurrent units qualify.
     A swap whose old or new unit is outside gets no ACE_BG_SWAP stamp.
-    None = every unit (head mode, one MMU per head)."""
+    None = every unit (head mode, one MMU per head).
+
+    `cut_heads` (heads with a filament cutter, [ace] unload_cut_heads): a
+    background swap stamped for such a head gets an ACE_CUT_HEAD HEAD=h line
+    BEFORE the T that releases it - the cut needs the head on the gantry."""
+    cut_set = set(int(x) for x in (cut_heads or ()))
+
     def head_of(n):
         e = assignment.get(n)
         if not e:
@@ -2335,7 +2372,6 @@ def rewrite_head_mode_to_file(in_path, out_path, assignment, ace_head=None,
                     fout.write('ACE_BG_WAIT HEAD=%d\n' % h)
                     bg_waiting_heads.discard(h)
 
-                fout.write('T%d\n' % h)
                 # Background-unload stamp for the head this toolchange just
                 # RELEASED - BEFORE the arrival's own ACE_SWAP_HEAD:
                 # the arrival swap takes ~90 s during which the released head is
@@ -2350,6 +2386,10 @@ def rewrite_head_mode_to_file(in_path, out_path, assignment, ace_head=None,
                 # tool's own assignment; if the head's NEXT body arrival needs
                 # a DIFFERENT slot, unload it now, in the background. Same slot
                 # next time (or never used again) -> no stamp.
+                # (Decided BEFORE the T is written: a cutter head needs its
+                # ACE_CUT_HEAD line ahead of the T that parks it.)
+                bg_lines = []
+                cut_head = None
                 if (in_body and bt_idx < len(body_tools)
                         and body_tools[bt_idx] == n):
                     # bg_stamps False = no ACE_BG_SWAP lines at all (multi
@@ -2374,7 +2414,7 @@ def rewrite_head_mode_to_file(in_path, out_path, assignment, ace_head=None,
                                              and nxt[0] in bg_units)):
                                 # Multi: a unit that cannot move one lane
                                 # while another feeds stays inline.
-                                fout.write(
+                                bg_lines.append(
                                     '; multiACE bg-swap HEAD=%d skipped: '
                                     'MMU %d -> MMU %d not lane-concurrent\n'
                                     % (ae_rel[0], loaded_now[0] + 1,
@@ -2392,7 +2432,7 @@ def rewrite_head_mode_to_file(in_path, out_path, assignment, ace_head=None,
                                     window = r_now - r_nxt
                                 if (window is not None
                                         and window < BG_UNLOAD_MIN_WINDOW_MIN):
-                                    fout.write(
+                                    bg_lines.append(
                                         '; multiACE bg-swap HEAD=%d '
                                         'skipped: parked window ~%dmin < '
                                         '%dmin\n'
@@ -2420,7 +2460,7 @@ def rewrite_head_mode_to_file(in_path, out_path, assignment, ace_head=None,
                                     _bgp = _matrix_purge_mm(
                                         flush_matrix, rel_tool,
                                         body_tools[nxt_j])
-                                    fout.write(
+                                    bg_lines.append(
                                         'ACE_BG_SWAP HEAD=%d ACE=%d '
                                         'SLOT=%d ANTI_OOZE=%s%s%s QUIET=1\n'
                                         % (ae_rel[0], nxt[0], nxt[1],
@@ -2432,7 +2472,20 @@ def rewrite_head_mode_to_file(in_path, out_path, assignment, ace_head=None,
                                                and window < BG_FULL_LOAD_MIN_WINDOW_MIN)
                                            else ''))
                                     bg_waiting_heads.add(ae_rel[0])
+                                    if ae_rel[0] in cut_set:
+                                        # Cutter head: cut BEFORE the T
+                                        # parks it (a parked head cannot
+                                        # reach the cutter); the bg swap
+                                        # then skips the tip forming.
+                                        cut_head = ae_rel[0]
 
+                if cut_head is not None:
+                    fout.write('ACE_CUT_HEAD HEAD=%d\n' % cut_head)
+                fout.write('T%d\n' % h)
+                for _bl in bg_lines:
+                    fout.write(_bl)
+                if (in_body and bt_idx < len(body_tools)
+                        and body_tools[bt_idx] == n):
                     ae = ace_entry_at(bt_idx)
                     bt_idx += 1
                 else:
@@ -2508,6 +2561,72 @@ def rewrite_head_mode_to_file(in_path, out_path, assignment, ace_head=None,
         except Exception:
             pass
     return active, skipped
+
+# Sub-type words that name the same thing whatever the vendor or the place in
+# the profile name ("Bambu Support For PLA", "Generic PLA Support" -> support).
+SUBTYPE_KEYWORDS = ("support", "matte", "silk", "cf", "gf", "metal", "marble",
+                    "wood", "glow", "translucent", "sparkle", "galaxy",
+                    "tough", "rapid", "lite", "aero", "hf")
+_SUBTYPE_NONE = ("generic", "basic", "none", "for", "default")
+
+
+def subtype_key(text, material=None, profile=False):
+    """A comparable sub-type: '' for none (basic/generic/empty), a keyword
+    from SUBTYPE_KEYWORDS when one appears, else the remaining words.
+    profile=True: text is a slicer profile name ('<Vendor> <Material>
+    <Sub> @<printer>'), the vendor and the material are dropped."""
+    s = str(text or "").split("@")[0].strip().lower()
+    toks = [x for x in re.split(r"[^a-z0-9+]+", s) if x]
+    for k in SUBTYPE_KEYWORDS:
+        if k in toks:
+            return k
+    mat = {x for x in re.split(r"[^a-z0-9+]+",
+                                str(material or "").lower()) if x}
+    if profile and toks:
+        idx = [i for i, x in enumerate(toks) if x in mat]
+        toks = toks[idx[0] + 1:] if idx else toks[1:]
+    return " ".join(x for x in toks if x not in mat and x not in _SUBTYPE_NONE)
+
+
+_SETTINGS_ID_RE = re.compile(r';\s*filament_settings_id\s*=\s*(.*)$')
+
+
+def parse_filament_profiles(gcode):
+    """The slicer's filament profile names in T order, from the
+    `filament_settings_id` line (the last one when there are several). []
+    when the file has none. Takes the whole text or just that line."""
+    names = []
+    for line in reversed(gcode.splitlines()):
+        m = _SETTINGS_ID_RE.match(line)
+        if m:
+            for q, plain in re.findall(r'"([^"]*)"|([^;]+)', m.group(1)):
+                name = (q or plain).strip()
+                if q or name:
+                    names.append(name)
+            break
+    return names
+
+
+def profile_subtype_label(name, material):
+    """The words after the material in a profile name, without the printer
+    suffix, for display: 'Generic PLA Support @U1' -> 'Support'; a name
+    with the material last ('Bambu Support For PLA') keeps its words."""
+    words = str(name or "").split("@")[0].split()
+    mat = str(material or "").strip().upper()
+    for i, w in enumerate(words):
+        if mat and w.upper() == mat:
+            rest = " ".join(words[i + 1:])
+            return rest or " ".join(words[1:i])
+    return ""
+
+
+def parse_filament_subtypes(gcode, types=None):
+    """T-index -> sub-type key from the slicer's filament profile names
+    (`filament_settings_id`), see subtype_key. {} when the file has none."""
+    types = types or {}
+    return {i: subtype_key(n, types.get(i), profile=True)
+            for i, n in enumerate(parse_filament_profiles(gcode))}
+
 
 def parse_filament_types(gcode):
     """Best-effort lookup table T-index -> material name (PLA, PETG, …).
@@ -4298,7 +4417,7 @@ def rewrite_to_file(in_path, out_path, progress=None, pickup_cleaning=False):
     return active, skipped, swapbacks
 
 def inject_auto_load_to_file(in_path, out_path, progress=None, only_heads=None,
-                             bg_heads=None):
+                             bg_heads=None, bg_units=None, bg_initial=None):
     """Streaming equivalent of inject_auto_load(gcode).
 
     Three passes:
@@ -4595,14 +4714,35 @@ def inject_auto_load_to_file(in_path, out_path, progress=None, only_heads=None,
         # dock) are backgrounded; a busy engine makes the bg refuse -> the
         # arrival ACE_SWAP_HEAD loads it inline (graceful). Head mode only
         # (only_heads set); multi keeps the plain sequential block.
+        # bg_initial: the printer's [ace_bg_swap] initial_load (None = the
+        # module default). bg_units: multi mode, the MMUs that move one lane
+        # while another runs (ace2k); a head whose initial spool sits on any
+        # other unit loads inline. None = no limit (head mode).
         _bg_set = set(bg_heads or ())
-        _use_bg = (BG_INITIAL_LOAD and only_heads is not None and bool(_bg_set))
+        _bg_on = BG_INITIAL_LOAD if bg_initial is None else bool(bg_initial)
+        _use_bg = (_bg_on and only_heads is not None and bool(_bg_set))
+        if _use_bg:
+            # The head the start gcode selects is the ACTIVE toolhead when
+            # the block runs, and a bg swap refuses the active head (HW
+            # 2026-11-28: the start tool was the bg partner, its bg swap
+            # skipped, it loaded inline after its pair partner). It loads
+            # first and inline; the others pair up behind it.
+            if start_sel:
+                _active = set(start_sel)
+            elif first_seen_head is not None:
+                _active = {first_seen_head}
+            else:
+                _active = set()
+            _bg_set -= _active
+            inject_heads = ([h for h in inject_heads if h in _active]
+                            + [h for h in inject_heads if h not in _active])
         i = 0
         while i < len(inject_heads):
             h = inject_heads[i]
             a, s = initial[h]
             hb = inject_heads[i + 1] if i + 1 < len(inject_heads) else None
-            if _use_bg and hb is not None and hb in _bg_set:
+            if (_use_bg and hb is not None and hb in _bg_set
+                    and (bg_units is None or initial[hb][0] in bg_units)):
                 ab, sb = initial[hb]
                 inject_block.append(
                     'ACE_BG_SWAP HEAD=%d ACE=%d SLOT=%d ANTI_OOZE=%s QUIET=1\n'

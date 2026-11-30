@@ -109,6 +109,9 @@ STOP_WHEN_COMMAND = {
 STOP_WHEN_RESPONSE = {
     'ace2k_feed_stop_when_response lane=%c accepted=%c reason=%c': 39,
 }
+# The reports-off notice (ace2k v0.17.0): only in the dictionary of a fake
+# built with reports_off=True, so the older scenarios keep their dictionary.
+REPORTS_OFF_RESPONSE = {'ace2k_reports_off': 47}
 SPEED_MIN = 9000
 SPEED_MAX = 70000
 MOVE_MAX = 2000000
@@ -154,7 +157,7 @@ class FakeAce2k:
                  shutdown=False, proven=True, chamber_mc=24500,
                  rh_pct10=412, env_valid=True, commands=None,
                  block_feed_after=None, stuck_rollback_after=None,
-                 stop_when=False, relax_at_mm=None):
+                 stop_when=False, relax_at_mm=None, reports_off=False):
         self.clock = clock
         self.label = label
         self.latency = latency
@@ -174,6 +177,8 @@ class FakeAce2k:
         if stop_when:
             cmdset.update(STOP_WHEN_COMMAND)
             respset.update(STOP_WHEN_RESPONSE)
+        if reports_off:
+            respset.update(REPORTS_OFF_RESPONSE)
         self.dict_blob = dictionary_bytes(cmdset, respset)
         # The armed stops per lane (held, at_rest) and, for an armed
         # rollback on a full lane, the travel after which the plunger
@@ -219,6 +224,12 @@ class FakeAce2k:
         self.tag_state[int(lane)] = 1
         self.events.append(('ace2k_sensors_event',
                             {'lane': int(lane), 'kind': 0, 'level': 1}))
+
+    def go_quiet(self):
+        """A link stall of 3 s (v0.17.0): the unit turns its periodic
+        reports off and says so once the host talks again."""
+        self.periods = {}
+        self.events.append(('ace2k_reports_off', {}))
 
     def plunger(self, lane, kind, level):
         """A plunger edge: kind 'rest' or 'taut' on a lane, 'full' for the
@@ -348,6 +359,7 @@ class FakeAce2k:
     def _msg(self, C, name, values):
         allr = dict(RESPONSES)
         allr.update(STOP_WHEN_RESPONSE)
+        allr.update(REPORTS_OFF_RESPONSE)
         for fmt, mid in allr.items():
             n, params = C.parse_format(fmt)
             if n == name:

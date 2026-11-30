@@ -1473,6 +1473,31 @@ def ace2k_full_watch(**kw):
     return h.finish()
 
 
+def ace2k_reports_off(**kw):
+    """ace2k v0.17.0 turns its reports off after a link stall and sends
+    ace2k_reports_off. The link asks for the reports again with the next
+    host request, on the same connection; three stalls give three
+    re-subscriptions, the status stays fresh, no reconnect."""
+    h = _harness(lambda c: _v2_and_ace2k(c, reports_off=True), 2,
+                 overrides=dict(ACE2K_ON), **kw)
+    d = h._unit('ace2k').device
+    h.build()
+    h.ready()
+
+    def _subs(tag):
+        h.trace('ace2k', tag, sorted(d.periods),
+                sum(1 for r in d.requests if r[1] == 'ace2k_sensors_query'))
+    for t in (5.0, 9.0, 13.0):
+        h.at(t, d.go_quiet)
+        h.at(t + 2.5, _subs, 'after_stall_%d' % int(t))
+    h.at(17.0, lambda: h.trace(
+        'ace2k', 'status', h.inst._info_per_ace[1].get('status'),
+        bool(h.inst._connected_per_ace.get(1))))
+    h.run(20.0)
+    h.snapshot()
+    return h.finish()
+
+
 def ace2k_follow_log(**kw):
     """The follow instrument: the follow armed on lane 0, then plunger
     edges and burst counts from the unit while a feed runs on lane 1. The
@@ -1739,6 +1764,7 @@ SCENARIOS = {
     'ace2k_follow_log': ace2k_follow_log,
     'ace2k_buffer_relax': ace2k_buffer_relax,
     'ace2k_full_watch': ace2k_full_watch,
+    'ace2k_reports_off': ace2k_reports_off,
     'ace2k_buffer_relax_unsupported': ace2k_buffer_relax_unsupported,
     'ace2k_tag_insert_read': ace2k_tag_insert_read,
     'ace2k_tag_pair_neighbour': ace2k_tag_pair_neighbour,

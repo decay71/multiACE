@@ -871,6 +871,7 @@ class Ace2kLink(object):
         self.clock_freq = None
         self.bad_frames = 0
         self._ready = False
+        self._reports_off = False
         self._shutdown = None      # static string of a reported shutdown
         self._sensors = None       # (time, switches)
         self._feed = None          # (time, dict)
@@ -1003,6 +1004,7 @@ class Ace2kLink(object):
             return len(data)
         try:
             with self._io:
+                self._resubscribe_if_off()
                 response = self._execute(request)
         except (IOError, OSError) as e:
             self._dead = e
@@ -1171,7 +1173,10 @@ class Ace2kLink(object):
 
     def _dispatch(self, name, vals):
         now = self._now()
-        if name == 'ace2k_sensors_state':
+        if name == 'ace2k_reports_off':
+            # Served by the next host request (the writer path).
+            self._reports_off = True
+        elif name == 'ace2k_sensors_state':
             self._flog_advance(now)
             sw = int(vals.get('switches', 0))
             if self._sensors is not None:
@@ -1336,6 +1341,25 @@ class Ace2kLink(object):
             return None
         return self._xfer(self.dictionary.encode(name, **values), response)
 
+    def _subscribe_reports(self):
+        """Ask the unit for its periodic reports (REPORT_PERIODS)."""
+        d = self.dictionary
+        for cmd, period in REPORT_PERIODS:
+            if d.has(cmd):
+                ticks = int(round(period * self.clock_freq))
+                self._send(cmd, rest_ticks=ticks)
+
+    def _resubscribe_if_off(self):
+        """The unit turned its reports off after a link stall (ace2k
+        v0.17.0, ace2k_reports_off): ask for them again on this
+        connection."""
+        if not self._reports_off or not self._ready:
+            return
+        self._reports_off = False
+        logging.info(self._lp + 'unit turned its reports off after a '
+                     'link stall - asking for them again')
+        self._subscribe_reports()
+
     def _send(self, name, **values):
         if not self.dictionary.has(name):
             return None
@@ -1387,10 +1411,7 @@ class Ace2kLink(object):
                           speed_um_s=speed, auto_load=0) is None:
                 logging.info(self._lp + 'auto_load off not '
                              'acknowledged')
-        for cmd, period in REPORT_PERIODS:
-            if d.has(cmd):
-                ticks = int(round(period * self.clock_freq))
-                self._send(cmd, rest_ticks=ticks)
+        self._subscribe_reports()
         if d.has('ace2k_rfid_search_set'):
             reach = min(TAG_SEARCH_UM, d.constant(
                 'ACE2K_FEED_SEARCH_MAX_UM', TAG_SEARCH_UM) or TAG_SEARCH_UM)
@@ -2839,6 +2860,7 @@ class AceProtocolAce2k(AceProtocol):
         # stop_feed_assist ends the follow; the ACE Pro's 5 mm rollback
         # would move a strand the extruder (or nothing) holds.
         'fa_stop_rollback': False,
+        'move_reports': True,
     }
     SERIAL_KWARGS = {
         'timeout': 0.05,

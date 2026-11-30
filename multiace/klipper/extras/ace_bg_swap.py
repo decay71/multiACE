@@ -369,6 +369,11 @@ class AceBgSwap:
                 "[ace_bg_swap] load_enabled must be True, False or "
                 "transport (got %r)" % _le)
         self.load_enabled = self.load_mode != 'none'
+        # initial_load: at print start every second bg-enabled head loads in
+        # the background while the one before it loads inline. Read by the
+        # preflight (it writes the ACE_BG_SWAP lines of the auto-load block
+        # only when this is on). Read unconditionally.
+        self.initial_load = config.getboolean('initial_load', True)
         # Speed knobs. Read unconditionally.
         # prime_speed: mm/s of the bg prime through the open dock (soft
         # filament always uses the slow BG_LOAD_PRIME_SPEED).
@@ -472,6 +477,9 @@ class AceBgSwap:
                                     desc=self.cmd_ACE_BG_SET_HEAD_help)
         self.gcode.register_command('ACE_BG_SET_MODE', self.cmd_ACE_BG_SET_MODE,
                                     desc=self.cmd_ACE_BG_SET_MODE_help)
+        self.gcode.register_command('ACE_BG_SET_INITIAL_LOAD',
+                                    self.cmd_ACE_BG_SET_INITIAL_LOAD,
+                                    desc=self.cmd_ACE_BG_SET_INITIAL_LOAD_help)
 
         self.gcode.register_command('ACE_BG_SWAP', self.cmd_ACE_BG_SWAP,
                                     desc=self.cmd_ACE_BG_SWAP_help)
@@ -499,6 +507,7 @@ class AceBgSwap:
             'debug': bool(self.debug),
             'arrival_wait': bool(self.arrival_wait),
             'load_mode': str(self.load_mode),
+            'initial_load': bool(self.initial_load),
         }
 
     # Web/gcode names of the three load modes and the config value each
@@ -538,6 +547,28 @@ class AceBgSwap:
         self._say('background swap mode %s%s' % (mode.upper(), sfx))
         logging.info('[multiACE] [bg-unload] mode set to %s%s'
                      % (mode, sfx))
+
+    cmd_ACE_BG_SET_INITIAL_LOAD_help = (
+        '[multiACE] Background load at print start: ACE_BG_SET_INITIAL_LOAD'
+        ' ENABLE=0|1. On: every second bg-enabled head loads in the'
+        ' background while the one before it loads inline. Takes effect for'
+        ' files the preflight processes from now on; write-through: writes'
+        ' the [ace_bg_swap] initial_load line (PERSIST=0 = until restart).')
+    def cmd_ACE_BG_SET_INITIAL_LOAD(self, gcmd):
+        enable = bool(gcmd.get_int('ENABLE', minval=0, maxval=1))
+        self.initial_load = enable
+        _ace = self.printer.lookup_object('ace', None)
+        _wt = getattr(_ace, '_wt_persist', None)
+        val = 'True' if enable else 'False'
+        if _wt is not None:
+            sfx = _wt(gcmd, 'initial_load', val, None, section='ace_bg_swap')
+        else:
+            sfx = (' - not saved (multiACE core too old for write-through),'
+                   ' set [ace_bg_swap] initial_load: %s by hand' % val)
+        self._say('background load at print start %s%s'
+                  % ('ON' if enable else 'OFF', sfx))
+        logging.info('[multiACE] [bg-unload] initial load %s%s'
+                     % ('on' if enable else 'off', sfx))
 
     cmd_ACE_BG_SET_HEAD_help = (
         '[multiACE] Declare a head bg-swap capable (= its dock is OPEN below,'
@@ -1104,13 +1135,26 @@ class AceBgSwap:
             return 0
 
     @staticmethod
+    def _retry_back_mm(prev, retract_mm):
+        """How far a feed retry backs off: the configured retract, but
+        never more than the failed feed moved (prev = (stop, mm) of a unit
+        with a motion report); 0 mm moved backs off nothing, else the
+        retract pulls a tip that never gripped out of the inlet."""
+        try:
+            if prev and prev[1] is not None:
+                return int(max(0., min(float(retract_mm), float(prev[1]))))
+        except (TypeError, ValueError, IndexError):
+            pass
+        return int(retract_mm)
+
+    @staticmethod
     def _blocked_same_place(prev, cur, back_mm):
         """A retry feed ran into the same hard stop as the attempt before
         it: both ended by the unit itself (prev blocked or slip, this one
         blocked) and this one moved just the retry's retract. prev/cur =
         (stop, mm) or None (no motion report: every retry runs)."""
         try:
-            if not prev or not cur:
+            if not prev or not cur or float(back_mm) <= 0:
                 return False
             if prev[0] not in ('blocked', 'slip') or cur[0] != 'blocked':
                 return False
@@ -1921,9 +1965,11 @@ class AceBgSwap:
         if mode not in ('head', 'multi'):
             return _refuse('requires head or multi mode')
         _cut_for = getattr(ace, 'unload_cut_macro_for', None)
-        if _cut_for is not None and _cut_for(head):
-            return _refuse('head %d has a cutter (unload_cut_macro) - a '
-                           'parked head cannot reach it, the swap runs '
+        _was_cut = getattr(ace, 'head_was_cut', None)
+        if (_cut_for is not None and _cut_for(head)
+                and not (_was_cut is not None and _was_cut(head))):
+            return _refuse('head %d has a cutter (unload_cut_macro) and was '
+                           'not cut before it parked - the swap runs '
                            'inline' % self._dh(head))
         if not ace.head_uses_ace(head):
             return _refuse('head %d is not MMU-driven' % self._dh(head))
@@ -2086,9 +2132,11 @@ class AceBgSwap:
             return _refuse('multi mode needs ACE= and SLOT=%d for head %d'
                            % (head, self._dh(head)))
         _cut_for = getattr(ace, 'unload_cut_macro_for', None)
-        if _cut_for is not None and _cut_for(head):
-            return _refuse('head %d has a cutter (unload_cut_macro) - a '
-                           'parked head cannot reach it, the swap runs '
+        _was_cut = getattr(ace, 'head_was_cut', None)
+        if (_cut_for is not None and _cut_for(head)
+                and not (_was_cut is not None and _was_cut(head))):
+            return _refuse('head %d has a cutter (unload_cut_macro) and was '
+                           'not cut before it parked - the swap runs '
                            'inline' % self._dh(head))
         if not ace.head_uses_ace(head):
             return _refuse('head %d is not MMU-driven' % self._dh(head))
@@ -2715,323 +2763,334 @@ class AceBgSwap:
                           % (self._dh(head), self._dh(ace_idx),
                              self._dh(armed)))
 
-            # 2. Heat (async target set, greenlet-poll - never blocks gcode).
-            # [ace_tipform] prime:/primetemp: - hot pre-purge before the
-            # tip forms: heat to primetemp instead, push through the dock,
-            # cool to the unload temp (prefix tokens below), then pull.
-            _pp = None
-            try:
-                _ppf = getattr(ace, 'tipform_prime_for', None)
-                _pp = _ppf(head, soft=bool(soft)) if _ppf is not None else None
-            except Exception:
-                _pp = None
-            heat_to = temp
-            if _pp:
-                heat_to = float(_pp[0] or 0.)
-                if heat_to <= 0.:
-                    try:
-                        heat_to = float(ace.tipform_load_temp_for(
-                            head, soft=bool(soft)) or 0.)
-                    except Exception:
-                        heat_to = 0.
-                if heat_to <= 0.:
-                    heat_to = 250.
-            # Per-material table from [ace_tipform] (same tables as the
-            # inline path); the built-in constants stay the fallback. The
-            # config parser guarantees a NET pull, so the per-segment
-            # reclaim below adapts to any custom table automatically.
-            seq = None
-            try:
-                _dev_fn = getattr(ace, '_tipform_device_for', None)
-                _dev = _dev_fn(head) if _dev_fn else None
-                if _dev:
-                    seq = ace.tipform_table_for(
-                        ace._tipform_material_for(head),
-                        vendor=ace._tipform_vendor_for(head),
-                        soft=bool(soft), device=_dev)
-                else:
-                    seq = ace.tipform_table_for(
-                        ace._tipform_material_for(head),
-                        vendor=ace._tipform_vendor_for(head),
-                        soft=bool(soft))
-            except Exception:
-                seq = None
-            if seq is not None:
-                self._say('head %d: custom tip-form table (%d tokens)'
-                          % (self._dh(head), len(seq)))
-            else:
-                pairs, _src = None, None
-                _sps = getattr(ace, 'stock_pull_sequence', None)
-                if _sps is not None:
-                    try:
-                        pairs, _src = _sps(head, soft)
-                    except Exception:
-                        pairs = None
-                if not pairs:
-                    pairs = COLD_PULL_SOFT if soft else COLD_PULL_NORMAL
-                    _src = '1.5 sequence'
-                seq = [('move', float(d), float(f)) for d, f in pairs]
-                seq = push_shortened(seq, getattr(self, 'pull_push', 0.))
-                logging.info('[ace_bg_swap] head %d: cold-pull from %s'
-                             % (self._dh(head), _src))
-            if _pp:
-                # Pre-purge push (forward-assisted like every table push),
-                # then the passive cool-down to the unload temp, then the
-                # real choreography.
-                seq = ([('move', float(_pp[1]),
-                         float(_pp[2]) if len(_pp) > 2 and _pp[2] else 300.0),
-                        ('waittemp', float(temp))] + list(seq))
             unwind_speed = ACE_UNWIND_SPEED_FALLBACK
             try:
                 unwind_speed = int(ace.get_retract_speed(ace_idx))
             except Exception:
                 pass
-            # Early start: the table opens with a slow forward push, so the
-            # last degrees are reached while it runs. Not with the hot
-            # pre-purge (its own temperature plan) nor when a table does not
-            # open with a push.
-            # The push must also last long enough to cover the remaining
-            # degrees at a conservative 2 C/s (measured 2.5): the soft
-            # table's 5 mm push is over in 0.5 s and starts nothing early.
-            early = 0.
-            if (not _pp and seq and seq[0][0] == 'move' and seq[0][1] > 0.):
-                early = float(getattr(self, 'pull_early_start', 0.) or 0.)
-                _push_s = seq[0][1] * 60. / max(float(seq[0][2]), 1.)
-                if _push_s < early / BG_PULL_HEAT_RATE_MIN:
-                    early = 0.
-            self._set_state(head, 'HEAT')
-            self._heat_start_time[head] = self.reactor.monotonic()
-            self._heat_claim(head, heater)
-            self._set_heat(ace, pheaters, heater, heat_to)
-            self._say('head %d: heating to %.0f%s%s'
-                      % (self._dh(head), heat_to,
-                         (' (pre-prime %d mm, then %.0f for the pull)'
-                          % (int(_pp[1]), temp)) if _pp else '',
-                         ' (pull starts %.0f below)' % early if early
-                         else ''))
-            deadline = self.reactor.monotonic() + HEAT_TIMEOUT
-            _retgt_said = False
-            while True:
-                self._check_docked(toolhead, ext, head)
-                cur, _tgt = heater.get_temp(self.reactor.monotonic())
-                if cur >= heat_to - max(HEAT_HYST, early):
-                    break
-                if _tgt < heat_to - HEAT_HYST:
-                    # Departed-tool M104 S0 race - see the load heat-wait.
-                    if not _retgt_said:
-                        self._say('head %d: heater target was reset '
-                                  'externally (%.0f) - re-asserting %.0f'
-                                  % (self._dh(head), _tgt, heat_to))
-                        _retgt_said = True
-                    self._set_heat(ace, pheaters, heater, heat_to)
-                if self.reactor.monotonic() > deadline:
-                    raise RuntimeError('heat timeout (%.0f/%.0f)'
-                                       % (cur, heat_to))
-                self._pause(0.5)
+            # A cutter head cut at the toolhead before it parked
+            # (ACE_CUT_HEAD): no heat, no tip forming, the MMU pulls the
+            # cut strand back on its own.
+            _cut_fn = getattr(ace, 'head_was_cut', None)
+            cut_done = bool(_cut_fn(head)) if _cut_fn is not None else False
+            if cut_done:
+                reclaimed = 0.
+                self._say('head %d: filament cut at the toolhead - no tip '
+                          'forming, the MMU pulls it back'
+                          % self._dh(head))
+            else:
+                # 2. Heat (async target set, greenlet-poll - never blocks gcode).
+                # [ace_tipform] prime:/primetemp: - hot pre-purge before the
+                # tip forms: heat to primetemp instead, push through the dock,
+                # cool to the unload temp (prefix tokens below), then pull.
+                _pp = None
+                try:
+                    _ppf = getattr(ace, 'tipform_prime_for', None)
+                    _pp = _ppf(head, soft=bool(soft)) if _ppf is not None else None
+                except Exception:
+                    _pp = None
+                heat_to = temp
+                if _pp:
+                    heat_to = float(_pp[0] or 0.)
+                    if heat_to <= 0.:
+                        try:
+                            heat_to = float(ace.tipform_load_temp_for(
+                                head, soft=bool(soft)) or 0.)
+                        except Exception:
+                            heat_to = 0.
+                    if heat_to <= 0.:
+                        heat_to = 250.
+                # Per-material table from [ace_tipform] (same tables as the
+                # inline path); the built-in constants stay the fallback. The
+                # config parser guarantees a NET pull, so the per-segment
+                # reclaim below adapts to any custom table automatically.
+                seq = None
+                try:
+                    _dev_fn = getattr(ace, '_tipform_device_for', None)
+                    _dev = _dev_fn(head) if _dev_fn else None
+                    if _dev:
+                        seq = ace.tipform_table_for(
+                            ace._tipform_material_for(head),
+                            vendor=ace._tipform_vendor_for(head),
+                            soft=bool(soft), device=_dev)
+                    else:
+                        seq = ace.tipform_table_for(
+                            ace._tipform_material_for(head),
+                            vendor=ace._tipform_vendor_for(head),
+                            soft=bool(soft))
+                except Exception:
+                    seq = None
+                if seq is not None:
+                    self._say('head %d: custom tip-form table (%d tokens)'
+                              % (self._dh(head), len(seq)))
+                else:
+                    pairs, _src = None, None
+                    _sps = getattr(ace, 'stock_pull_sequence', None)
+                    if _sps is not None:
+                        try:
+                            pairs, _src = _sps(head, soft)
+                        except Exception:
+                            pairs = None
+                    if not pairs:
+                        pairs = COLD_PULL_SOFT if soft else COLD_PULL_NORMAL
+                        _src = '1.5 sequence'
+                    seq = [('move', float(d), float(f)) for d, f in pairs]
+                    seq = push_shortened(seq, getattr(self, 'pull_push', 0.))
+                    logging.info('[ace_bg_swap] head %d: cold-pull from %s'
+                                 % (self._dh(head), _src))
+                if _pp:
+                    # Pre-purge push (forward-assisted like every table push),
+                    # then the passive cool-down to the unload temp, then the
+                    # real choreography.
+                    seq = ([('move', float(_pp[1]),
+                             float(_pp[2]) if len(_pp) > 2 and _pp[2] else 300.0),
+                            ('waittemp', float(temp))] + list(seq))
+                # Early start: the table opens with a slow forward push, so the
+                # last degrees are reached while it runs. Not with the hot
+                # pre-purge (its own temperature plan) nor when a table does not
+                # open with a push.
+                # The push must also last long enough to cover the remaining
+                # degrees at a conservative 2 C/s (measured 2.5): the soft
+                # table's 5 mm push is over in 0.5 s and starts nothing early.
+                early = 0.
+                if (not _pp and seq and seq[0][0] == 'move' and seq[0][1] > 0.):
+                    early = float(getattr(self, 'pull_early_start', 0.) or 0.)
+                    _push_s = seq[0][1] * 60. / max(float(seq[0][2]), 1.)
+                    if _push_s < early / BG_PULL_HEAT_RATE_MIN:
+                        early = 0.
+                self._set_state(head, 'HEAT')
+                self._heat_start_time[head] = self.reactor.monotonic()
+                self._heat_claim(head, heater)
+                self._set_heat(ace, pheaters, heater, heat_to)
+                self._say('head %d: heating to %.0f%s%s'
+                          % (self._dh(head), heat_to,
+                             (' (pre-prime %d mm, then %.0f for the pull)'
+                              % (int(_pp[1]), temp)) if _pp else '',
+                             ' (pull starts %.0f below)' % early if early
+                             else ''))
+                deadline = self.reactor.monotonic() + HEAT_TIMEOUT
+                _retgt_said = False
+                while True:
+                    self._check_docked(toolhead, ext, head)
+                    cur, _tgt = heater.get_temp(self.reactor.monotonic())
+                    if cur >= heat_to - max(HEAT_HYST, early):
+                        break
+                    if _tgt < heat_to - HEAT_HYST:
+                        # Departed-tool M104 S0 race - see the load heat-wait.
+                        if not _retgt_said:
+                            self._say('head %d: heater target was reset '
+                                      'externally (%.0f) - re-asserting %.0f'
+                                      % (self._dh(head), _tgt, heat_to))
+                            _retgt_said = True
+                        self._set_heat(ace, pheaters, heater, heat_to)
+                    if self.reactor.monotonic() > deadline:
+                        raise RuntimeError('heat timeout (%.0f/%.0f)'
+                                           % (cur, heat_to))
+                    self._pause(0.5)
 
-            # 3. Cold-pull choreography as stall-free bg moves; after each
-            # RETRACT segment reclaim the same length at the ACE so a V2
-            # (no freewheel) never accumulates bowden slack.
-            self._set_state(head, 'PULL')
-            self._pull_start_time[head] = self.reactor.monotonic()
+                # 3. Cold-pull choreography as stall-free bg moves; after each
+                # RETRACT segment reclaim the same length at the ACE so a V2
+                # (no freewheel) never accumulates bowden slack.
+                self._set_state(head, 'PULL')
+                self._pull_start_time[head] = self.reactor.monotonic()
 
-            # (the pull table `seq` and `unwind_speed` are built before the
-            # heat wait, see above)
-            # The retract segments run OVERLAPPED with an ACE unwind of the
-            # same length: the unwind is dispatched first (wait=False), then
-            # the extruder pull is queued - the ACE pays the filament out
-            # while the extruder pulls, replacing the stock rollback-assist
-            # (a V2 just BRAKES otherwise -> gear clicking).
-            # After the pull the unwind completion is confirmed device-truth.
-            reclaimed = 0.
-            net_move = 0.      # sum of every extruder move of the pull
-            fwd_assist = False
-            _fan_warned = False
-            _pull_t0 = self.reactor.monotonic()
-            # Move pipelining (BG_CHAIN_LEAD): the next move is queued one
-            # lead before the current one ends instead of after a full wait
-            # + settle + fixed pause, which cost ~1.6 s per retract. `end`
-            # = print_time the last queued move ends; `ace_free` = when the
-            # ACE may take its next command (the unwind of the LAST retract
-            # needs length/speed + 0.5 s, floor 1 s, from its dispatch - the
-            # old fixed pause after the move over-counted that by the whole
-            # move time).
-            pl = {'end': None, 'ace_free': 0.}
+                # (the pull table `seq` and `unwind_speed` are built before the
+                # heat wait, see above)
+                # The retract segments run OVERLAPPED with an ACE unwind of the
+                # same length: the unwind is dispatched first (wait=False), then
+                # the extruder pull is queued - the ACE pays the filament out
+                # while the extruder pulls, replacing the stock rollback-assist
+                # (a V2 just BRAKES otherwise -> gear clicking).
+                # After the pull the unwind completion is confirmed device-truth.
+                reclaimed = 0.
+                net_move = 0.      # sum of every extruder move of the pull
+                fwd_assist = False
+                _fan_warned = False
+                _pull_t0 = self.reactor.monotonic()
+                # Move pipelining (BG_CHAIN_LEAD): the next move is queued one
+                # lead before the current one ends instead of after a full wait
+                # + settle + fixed pause, which cost ~1.6 s per retract. `end`
+                # = print_time the last queued move ends; `ace_free` = when the
+                # ACE may take its next command (the unwind of the LAST retract
+                # needs length/speed + 0.5 s, floor 1 s, from its dispatch - the
+                # old fixed pause after the move over-counted that by the whole
+                # move time).
+                pl = {'end': None, 'ace_free': 0.}
 
-            def _lead():
-                if pl['end'] is not None:
-                    self._wait_lead(toolhead, pl['end'])
+                def _lead():
+                    if pl['end'] is not None:
+                        self._wait_lead(toolhead, pl['end'])
 
-            def _ace_ready():
-                while self.reactor.monotonic() < pl['ace_free']:
-                    self._pause(0.05)
+                def _ace_ready():
+                    while self.reactor.monotonic() < pl['ace_free']:
+                        self._pause(0.05)
 
-            def _full():
-                if pl['end'] is not None:
-                    self._wait_move(toolhead, pl['end'])
-                    pl['end'] = None
-                _ace_ready()
-            for _ti, tok in enumerate(seq):
-                self._check_docked(toolhead, ext, head)
-                kind = tok[0]
-                if kind == 'pause':
-                    _full()
-                    self._pause(float(tok[1]))
-                    continue
-                if kind == 'temp':
-                    # target change only, no wait (mirrors the inline
-                    # 'temp:' token semantics = M104).
-                    _full()
-                    self._set_heat(ace, pheaters, heater, float(tok[1]))
-                    continue
-                if kind == 'waittemp':
-                    # Set target + wait until reached, both directions. On a
-                    # PARKED head there is no fan, so a downward wait is
-                    # PASSIVE cooling = slow (document; prefer small drops in
-                    # bg tables). Bounded: on timeout proceed with a warning
-                    # instead of failing the whole unload for a tuning
-                    # nicety. Pick-abort stays live via _check_docked.
-                    _full()
-                    c = float(tok[1])
-                    self._set_heat(ace, pheaters, heater, c)
-                    _wt_deadline = self.reactor.monotonic() + 180.
-                    _wt_retgt_said = False
-                    while True:
-                        self._check_docked(toolhead, ext, head)
-                        cur, _t = heater.get_temp(self.reactor.monotonic())
-                        if abs(cur - c) <= 3.:
-                            break
-                        if abs(_t - c) > HEAT_HYST:
-                            # A foreign set (slicer preheat for this head,
-                            # departed-tool M104) moved the target while we
-                            # wait: the head is parked and bg-busy, the
-                            # target is ours - re-assert, both directions,
-                            # else the wait runs into its timeout and the
-                            # pull happens at the foreign temperature.
-                            if not _wt_retgt_said:
-                                self._say('head %d: waittemp target was '
-                                          'reset externally (%.0f) - '
-                                          're-asserting %.0f'
-                                          % (self._dh(head), _t, c))
-                                _wt_retgt_said = True
-                            self._set_heat(ace, pheaters, heater, c)
-                        if self.reactor.monotonic() > _wt_deadline:
-                            self._say('head %d: waittemp:%d not reached in '
-                                      '180s (at %.0f) - continuing'
-                                      % (self._dh(head), int(c), cur))
-                            break
-                        self._pause(0.5)
-                    continue
-                if kind == 'fan':
-                    # A parked head's part fan is not addressable from here
-                    # (M106 targets the ACTIVE extruder) - skip honestly.
-                    if not _fan_warned:
-                        self._say('head %d: tip-form fan: token skipped '
-                                  '(not addressable on a parked head)'
-                                  % self._dh(head))
-                        _fan_warned = True
-                    continue
-                dist, feedrate = float(tok[1]), float(tok[2])
-                speed = feedrate / 60.
-                net_move += dist
-                if dist < 0.:
-                    ln = int(round(-dist))
-                    if ln < 3:
-                        # Cooling-move sized retract (custom tables, e.g.
-                        # -2@600 oscillations): no meaningful bowden slack,
-                        # and an unwind+pacing per wiggle would turn a 6-
-                        # segment oscillation into 6+ wasted seconds. Just
-                        # move - BEFORE the fwd_assist disarm, so an armed
-                        # forward assist stays armed across the wiggle (the
-                        # net motion is tiny; disarm+rearm per wiggle would
-                        # thrash the device). Net slack is reclaimed by the
-                        # LARGE retracts / the decoder-verified bulk after.
+                def _full():
+                    if pl['end'] is not None:
+                        self._wait_move(toolhead, pl['end'])
+                        pl['end'] = None
+                    _ace_ready()
+                for _ti, tok in enumerate(seq):
+                    self._check_docked(toolhead, ext, head)
+                    kind = tok[0]
+                    if kind == 'pause':
+                        _full()
+                        self._pause(float(tok[1]))
+                        continue
+                    if kind == 'temp':
+                        # target change only, no wait (mirrors the inline
+                        # 'temp:' token semantics = M104).
+                        _full()
+                        self._set_heat(ace, pheaters, heater, float(tok[1]))
+                        continue
+                    if kind == 'waittemp':
+                        # Set target + wait until reached, both directions. On a
+                        # PARKED head there is no fan, so a downward wait is
+                        # PASSIVE cooling = slow (document; prefer small drops in
+                        # bg tables). Bounded: on timeout proceed with a warning
+                        # instead of failing the whole unload for a tuning
+                        # nicety. Pick-abort stays live via _check_docked.
+                        _full()
+                        c = float(tok[1])
+                        self._set_heat(ace, pheaters, heater, c)
+                        _wt_deadline = self.reactor.monotonic() + 180.
+                        _wt_retgt_said = False
+                        while True:
+                            self._check_docked(toolhead, ext, head)
+                            cur, _t = heater.get_temp(self.reactor.monotonic())
+                            if abs(cur - c) <= 3.:
+                                break
+                            if abs(_t - c) > HEAT_HYST:
+                                # A foreign set (slicer preheat for this head,
+                                # departed-tool M104) moved the target while we
+                                # wait: the head is parked and bg-busy, the
+                                # target is ours - re-assert, both directions,
+                                # else the wait runs into its timeout and the
+                                # pull happens at the foreign temperature.
+                                if not _wt_retgt_said:
+                                    self._say('head %d: waittemp target was '
+                                              'reset externally (%.0f) - '
+                                              're-asserting %.0f'
+                                              % (self._dh(head), _t, c))
+                                    _wt_retgt_said = True
+                                self._set_heat(ace, pheaters, heater, c)
+                            if self.reactor.monotonic() > _wt_deadline:
+                                self._say('head %d: waittemp:%d not reached in '
+                                          '180s (at %.0f) - continuing'
+                                          % (self._dh(head), int(c), cur))
+                                break
+                            self._pause(0.5)
+                        continue
+                    if kind == 'fan':
+                        # A parked head's part fan is not addressable from here
+                        # (M106 targets the ACTIVE extruder) - skip honestly.
+                        if not _fan_warned:
+                            self._say('head %d: tip-form fan: token skipped '
+                                      '(not addressable on a parked head)'
+                                      % self._dh(head))
+                            _fan_warned = True
+                        continue
+                    dist, feedrate = float(tok[1]), float(tok[2])
+                    speed = feedrate / 60.
+                    net_move += dist
+                    if dist < 0.:
+                        ln = int(round(-dist))
+                        if ln < 3:
+                            # Cooling-move sized retract (custom tables, e.g.
+                            # -2@600 oscillations): no meaningful bowden slack,
+                            # and an unwind+pacing per wiggle would turn a 6-
+                            # segment oscillation into 6+ wasted seconds. Just
+                            # move - BEFORE the fwd_assist disarm, so an armed
+                            # forward assist stays armed across the wiggle (the
+                            # net motion is tiny; disarm+rearm per wiggle would
+                            # thrash the device). Net slack is reclaimed by the
+                            # LARGE retracts / the decoder-verified bulk after.
+                            _lead()
+                            self._check_docked(toolhead, ext, head)
+                            _s, end, _en = self.queue_move(ext, dist, speed,
+                                                              CHOREO_ACCEL)
+                            pl['end'] = end
+                            continue
+                        if fwd_assist:
+                            # _ace_unwind's pre-stop disarms it device-side;
+                            # keep the host cache in sync (FA convention).
+                            self._fa_cache_clear(ace, ace_idx, slot)
+                            fwd_assist = False
                         _lead()
+                        _ace_ready()
+                        self._check_docked(toolhead, ext, head)
+                        # Short unwinds are TIME-paced like ace._retract: their
+                        # rollback (0.1-0.5s motor time) is over faster than the
+                        # ~1s status updates can catch - a status confirm flags
+                        # them DROPPED although they ran. Code-check still
+                        # applies.
+                        _t_disp = self.reactor.monotonic()
+                        ok = self._ace_unwind(ace, ace_idx, slot, ln,
+                                              unwind_speed, wait=False)
+                        _s, end, _en = self.queue_move(ext, dist, speed,
+                                                          CHOREO_ACCEL)
+                        pl['end'] = end
+                        pl['ace_free'] = _t_disp + max(
+                            1.0, ln / float(max(unwind_speed, 1)) + 0.5)
+                        if ok:
+                            reclaimed += ln
+                        else:
+                            self._say('head %d: WARN unwind %dmm rejected by '
+                                      'the device - bowden slack accumulating'
+                                      % (self._dh(head), ln))
+                    else:
+                        if not fwd_assist and self._cap(ace, ace_idx,
+                                                        'no_freewheel'):
+                            # Forward-assist for the purge pushes: stock arms FA
+                            # before the unload so the ACE feeds WITH the
+                            # extruder - a V2 just brakes otherwise (grinding on
+                            # the +57mm push). Host cache kept in
+                            # sync so ace's velocity monitor treats it as a
+                            # legitimate arm.
+                            # No backoff here (would stall the cold-pull
+                            # timing) - the loop re-tries on the next push
+                            # while fwd_assist stays False. _resp_rejected
+                            # keeps a FORBIDDEN from stamping the FA cache.
+                            # Armed only once the previous move is over: an FA
+                            # start during a retract would push against it.
+                            _full()
+                            resp = self._ace_send(ace, ace_idx, {
+                                'method': 'start_feed_assist',
+                                'params': {'index': slot}})
+                            if not self._resp_rejected(resp):
+                                self._fa_cache_mark(ace, ace_idx, slot)
+                                fwd_assist = True
+                        else:
+                            _lead()
                         self._check_docked(toolhead, ext, head)
                         _s, end, _en = self.queue_move(ext, dist, speed,
                                                           CHOREO_ACCEL)
                         pl['end'] = end
-                        continue
-                    if fwd_assist:
-                        # _ace_unwind's pre-stop disarms it device-side;
-                        # keep the host cache in sync (FA convention).
-                        self._fa_cache_clear(ace, ace_idx, slot)
-                        fwd_assist = False
-                    _lead()
-                    _ace_ready()
-                    self._check_docked(toolhead, ext, head)
-                    # Short unwinds are TIME-paced like ace._retract: their
-                    # rollback (0.1-0.5s motor time) is over faster than the
-                    # ~1s status updates can catch - a status confirm flags
-                    # them DROPPED although they ran. Code-check still
-                    # applies.
-                    _t_disp = self.reactor.monotonic()
-                    ok = self._ace_unwind(ace, ace_idx, slot, ln,
-                                          unwind_speed, wait=False)
-                    _s, end, _en = self.queue_move(ext, dist, speed,
-                                                      CHOREO_ACCEL)
-                    pl['end'] = end
-                    pl['ace_free'] = _t_disp + max(
-                        1.0, ln / float(max(unwind_speed, 1)) + 0.5)
-                    if ok:
-                        reclaimed += ln
-                    else:
-                        self._say('head %d: WARN unwind %dmm rejected by '
-                                  'the device - bowden slack accumulating'
-                                  % (self._dh(head), ln))
-                else:
-                    if not fwd_assist and self._cap(ace, ace_idx,
-                                                    'no_freewheel'):
-                        # Forward-assist for the purge pushes: stock arms FA
-                        # before the unload so the ACE feeds WITH the
-                        # extruder - a V2 just brakes otherwise (grinding on
-                        # the +57mm push). Host cache kept in
-                        # sync so ace's velocity monitor treats it as a
-                        # legitimate arm.
-                        # No backoff here (would stall the cold-pull
-                        # timing) - the loop re-tries on the next push
-                        # while fwd_assist stays False. _resp_rejected
-                        # keeps a FORBIDDEN from stamping the FA cache.
-                        # Armed only once the previous move is over: an FA
-                        # start during a retract would push against it.
-                        _full()
-                        resp = self._ace_send(ace, ace_idx, {
-                            'method': 'start_feed_assist',
-                            'params': {'index': slot}})
-                        if not self._resp_rejected(resp):
-                            self._fa_cache_mark(ace, ace_idx, slot)
-                            fwd_assist = True
-                    else:
-                        _lead()
-                    self._check_docked(toolhead, ext, head)
-                    _s, end, _en = self.queue_move(ext, dist, speed,
-                                                      CHOREO_ACCEL)
-                    pl['end'] = end
-                logging.info('[multiACE] [bg-pull] head %d token %d/%d '
-                             '%+.1f mm @%.0f: +%.1f s'
-                             % (head, _ti + 1, len(seq), dist, feedrate,
-                                self.reactor.monotonic() - _pull_t0))
-            _full()
-            if fwd_assist:
-                self._ace_send(ace, ace_idx, {
-                    'method': 'stop_feed_assist', 'params': {'index': slot}})
-                self._fa_cache_clear(ace, ace_idx, slot)
-            # The unwinds only move the tip back as far as the pull does in
-            # net: the forward pushes (purge, pre-prime, table moves) took
-            # back part of it, and an unwind beyond the net retract just
-            # takes up bowden slack. Only the net retract counts against
-            # the swap length, else the tip stays short of the hub
-            # (HW 2026-10-30: 150 counted, ~50 net, NO TRANSPORT).
-            unwound = reclaimed
-            reclaimed = min(reclaimed, max(0., -net_move))
-            self._say('head %d: cold-pull done in %.0f s (%d mm unwound at '
-                      'MMU, %d mm net retract counted)'
-                      % (self._dh(head), self.reactor.monotonic() - _pull_t0,
-                         int(unwound), int(reclaimed)))
+                    logging.info('[multiACE] [bg-pull] head %d token %d/%d '
+                                 '%+.1f mm @%.0f: +%.1f s'
+                                 % (head, _ti + 1, len(seq), dist, feedrate,
+                                    self.reactor.monotonic() - _pull_t0))
+                _full()
+                if fwd_assist:
+                    self._ace_send(ace, ace_idx, {
+                        'method': 'stop_feed_assist', 'params': {'index': slot}})
+                    self._fa_cache_clear(ace, ace_idx, slot)
+                # The unwinds only move the tip back as far as the pull does in
+                # net: the forward pushes (purge, pre-prime, table moves) took
+                # back part of it, and an unwind beyond the net retract just
+                # takes up bowden slack. Only the net retract counts against
+                # the swap length, else the tip stays short of the hub
+                # (HW 2026-10-30: 150 counted, ~50 net, NO TRANSPORT).
+                unwound = reclaimed
+                reclaimed = min(reclaimed, max(0., -net_move))
+                self._say('head %d: cold-pull done in %.0f s (%d mm unwound at '
+                          'MMU, %d mm net retract counted)'
+                          % (self._dh(head), self.reactor.monotonic() - _pull_t0,
+                             int(unwound), int(reclaimed)))
 
-            # 4. Heater back to the slicer's intent (stock does M104 S0
-            # right after the pull; 0 only when nobody asked for more).
-            self._release_heat(ace, head, heater, pheaters, 'cold-pull')
+                # 4. Heater back to the slicer's intent (stock does M104 S0
+                # right after the pull; 0 only when nobody asked for more).
+                self._release_heat(ace, head, heater, pheaters, 'cold-pull')
 
             # 5. ACE retract to the SWAP length, minus what the interleaved
             # cold-pull unwinds already reclaimed. The bg unload is the unload
@@ -3328,6 +3387,9 @@ class AceBgSwap:
         incl. the RFID identity), and set the sensor present via the
         official helper - which also LIFTS the runout suppression the
         unload half installed."""
+        _fc = getattr(ace, 'forget_head_cut', None)
+        if _fc is not None:
+            _fc(head)
         si = {}
         try:
             info = ace._info_per_ace.get(ace_idx) or {}
@@ -3467,15 +3529,24 @@ class AceBgSwap:
         # sits docked while the ACE pushes. OFF right after the loop; the
         # _run_swap finally is the backstop for every raise.
         self._dwell_fan(ace, head, True)
+        _back = _retry_back
         for _attempt in range(_retries + 1):
             if _attempt > 0:
                 self._check_docked(toolhead, ext, head)
-                self._say('head %d: feed retry %d/%d - %dmm back, re-push '
-                          'to the sensor'
-                          % (self._dh(head), _attempt, _retries, _retry_back))
-                self._ace_unwind(ace, ace_idx, slot, _retry_back,
-                                 feed_speed, wait=False)
-                self._pause(max(1.0, _retry_back / max(feed_speed, 1) + 0.5))
+                _back = self._retry_back_mm(_prev_end, _retry_back)
+                if _back <= 0:
+                    # The feed never gripped: backing off would pull the
+                    # tip out of the inlet (see _retry_back_mm).
+                    self._say('head %d: feed retry %d/%d - the feed did not '
+                              'move the filament, re-push without backing off'
+                              % (self._dh(head), _attempt, _retries))
+                else:
+                    self._say('head %d: feed retry %d/%d - %dmm back, '
+                              're-push to the sensor'
+                              % (self._dh(head), _attempt, _retries, _back))
+                    self._ace_unwind(ace, ace_idx, slot, _back,
+                                     feed_speed, wait=False)
+                    self._pause(max(1.0, _back / max(feed_speed, 1) + 0.5))
             # V2 decoder span logged ('bg-feed') as telemetry.
             feed_res, _fsp = self._ace_feed_to_gears(
                 ace, ace_idx, slot, feed_len, feed_speed, head)
@@ -3487,7 +3558,7 @@ class AceBgSwap:
                 _ever_moved = True
             _end = (getattr(self, '_feed_unit_end', None) or {}).get(head)
             if _attempt > 0 and self._blocked_same_place(
-                    _prev_end, _end, _retry_back):
+                    _prev_end, _end, _back):
                 # The unit stopped at the place the attempt before stopped
                 # at: a hard stop in the path (HW 2026-11-09: 18 of 19 such
                 # retries ended blocked after 51-52 mm again).

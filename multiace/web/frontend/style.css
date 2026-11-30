@@ -2565,3 +2565,50 @@ body:has(.panel) .overlay .dialog {
 .pf-scope { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: .5rem 0; }
 .pf-scope button { padding: .2rem .7rem; }
 .pf-scope button.sel { outline: 2px solid var(--accent, #4a90d9); font-weight: 600; }
+.pf-keeplock { display: inline-flex; align-items: center; gap: .3rem; margin-left: .8rem; white-space: nowrap; }
+.pf-keeplock input { margin: 0; }
+.pf-scope-hint { flex-basis: 100%; }
+.pf-subwarn { color: var(--warn, #e0a030); margin-left: .3rem; cursor: help; }
+.pf-short-hint { color: var(--warn, #e0a030); margin: .3rem 0; font-size: .9em; }
+
+/* Eject: a narrow button at the right edge of an Unload button. */
+.toolhead-actions button.ej-btn,
+.panel-card-actions button.ej-btn {
+  flex: 0 0 auto; min-width: 0; padding-left: .5em; padding-right: .5em;
+}
+.th-section-head .ej-all-btn { margin-left: .4rem; }
+
+/* Preflight: eject after the print. Only the eject symbol is a control;
+   green = this spool is ejected after the print. */
+.pf-eject { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem;
+            margin: 0 0 .6rem 0; font-size: .85rem; color: var(--muted); }
+.pf-eject label { display: flex; align-items: center; gap: .35rem; cursor: pointer; }
+.pf-eject input { accent-color: var(--accent); cursor: pointer; }
+.pf-eject-spool { display: inline-flex; align-items: center; gap: .35rem; }
+.pf-eject-dot { width: .8rem; height: .8rem; border-radius: 50%;
+                border: 1px solid var(--border); flex: 0 0 auto; }
+.pf-eject-btn { background: transparent; border: 1px solid var(--border);
+                color: var(--fg); border-radius: 4px; cursor: pointer;
+                padding: 0 .4rem; line-height: 1.5; font-size: .85rem; }
+.pf-eject-btn.on { background: var(--ok); border-color: var(--ok); color: #fff; }
+/* Load + eject under a dashboard slot: eject narrow at the right edge. */
+.slot-btns { display: flex; gap: .2rem; }
+.slot-btns .slot-load-btn { flex: 1; min-width: 0; }
+.slot-btns .slot-eject-btn { flex: 0 0 auto; padding-left: .45rem; padding-right: .45rem; }
+.restart-manual { margin-left: .5rem; font-size: .85em; color: var(--warn, #c08000); }
+
+/* Eject lock (filament dialog): the slot's eject button shows struck
+   through and cannot be clicked. */
+/* struck-through eject sign: a diagonal bar over the glyph (a plain
+   line-through vanishes inside the small symbol) */
+.ej-sym { position: relative; display: inline-block; }
+.locked .ej-sym::after, .ej-sym.ej-off::after {
+  content: ""; position: absolute; left: -.15em; right: -.15em; top: 50%;
+  height: 2px; background: currentColor; transform: rotate(-35deg); }
+.dialog h3 .eject-lock-btn { font-size: .75rem; padding: .2rem .55rem; border-radius: 999px;
+                       background: transparent; border: 1px solid var(--border); color: var(--fg);
+                       cursor: pointer; margin-left: auto; white-space: nowrap; }
+.dialog h3 .eject-lock-btn + .rfid-btn { margin-left: 0; }
+.pf-ej-locked { font-size: .8em; opacity: .75; margin-left: .3em; }
+.pf-sens { font-size: .75em; padding: 0 .35em; margin-left: .3em; line-height: 1.4; }
+.pf-options label { display: inline-flex; align-items: center; gap: .25em; }

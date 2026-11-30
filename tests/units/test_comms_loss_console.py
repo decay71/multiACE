@@ -46,7 +46,10 @@ def _const_args(call):
 def test_reconnect_entry_warns_once_on_the_console():
     tree = ast.parse(_src('ace'))
     fn = _func(tree, '_reconnect_or_pause')
-    warns = [c for c in _calls(fn, 'log_warn')]
+    # console only (log_recovery): no web notification for a recovery
+    # that is still running
+    assert not _calls(fn, 'log_warn')
+    warns = [c for c in _calls(fn, 'log_recovery')]
     assert len(warns) == 1
     t = _calls(warns[0], '_t')
     assert t and 'msg.ace_comms_lost_reconnecting' in _const_args(t[0])

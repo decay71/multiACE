@@ -496,3 +496,64 @@ def test_head_mode_has_no_unit_limit():
     head = {'mode': 'head', 'bg_heads': [2], 'bg_available': True}
     assert C.multi_bg_units(head) is None
     assert C.bg_heads_of(head) == [2]
+
+
+# -- background load at print start -----------------------------------------
+
+def _inject(bg_units, bg_initial=None):
+    d = tempfile.mkdtemp()
+    src = os.path.join(d, 'in.gcode')
+    mid = os.path.join(d, 'mid.gcode')
+    dst = os.path.join(d, 'out.gcode')
+    with open(src, 'w') as f:
+        f.write(_gcode(TOOLS))
+    PP_MOD.rewrite_head_mode_to_file(src, mid, ASSIGN, None,
+                                     bg_heads=[0, 1], bg_stamps=True,
+                                     bg_units=bg_units)
+    PP_MOD.inject_auto_load_to_file(mid, dst, None, {0, 1}, bg_heads={0, 1},
+                                    bg_units=bg_units, bg_initial=bg_initial)
+    text = open(dst).read()
+    start = text.index('; multiACE auto-load: load')
+    end = text.index('; multiACE auto-load: end', start)
+    return [l for l in text[start:end].splitlines()
+            if l.startswith('ACE_BG_SWAP') or l.startswith('ACE_SWAP_HEAD')]
+
+
+def test_multi_initial_load_in_the_background_on_a_concurrent_unit():
+    block = _inject([0, 1])
+    assert any(l.startswith('ACE_BG_SWAP HEAD=1') for l in block)
+
+
+def test_multi_initial_load_inline_on_a_unit_without_lanes():
+    block = _inject([1])
+    assert not [l for l in block if l.startswith('ACE_BG_SWAP')]
+    assert [l for l in block if l.startswith('ACE_SWAP_HEAD HEAD=1')]
+
+
+def test_initial_load_switch_off():
+    block = _inject(None, bg_initial=False)
+    assert not [l for l in block if l.startswith('ACE_BG_SWAP')]
+    assert _inject(None, bg_initial=True)[0].startswith('ACE_BG_SWAP')
+
+
+def test_start_tool_is_never_the_background_partner():
+    # start tool = head 1 (the active toolhead when the block runs): it
+    # loads first and inline, head 0 goes to the background behind it.
+    d = tempfile.mkdtemp()
+    src = os.path.join(d, 'in.gcode')
+    mid = os.path.join(d, 'mid.gcode')
+    dst = os.path.join(d, 'out.gcode')
+    tools = [1, 0, 1, 0]
+    with open(src, 'w') as f:
+        f.write(_gcode(tools).replace('\nT0\n;LAYER', '\nT1\n;LAYER', 1))
+    PP_MOD.rewrite_head_mode_to_file(src, mid, ASSIGN, None,
+                                     bg_heads=[0, 1], bg_stamps=True,
+                                     bg_units=[0, 1])
+    PP_MOD.inject_auto_load_to_file(mid, dst, None, {0, 1}, bg_heads={0, 1},
+                                    bg_units=[0, 1])
+    text = open(dst).read()
+    blk = text[text.index('; multiACE auto-load: load'):
+               text.index('; multiACE auto-load: end')]
+    assert 'ACE_BG_SWAP HEAD=0' in blk
+    assert 'ACE_BG_SWAP HEAD=1' not in blk
+    assert blk.index('ACE_SWAP_HEAD HEAD=1') < blk.index('ACE_SWAP_HEAD HEAD=0')

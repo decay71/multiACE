@@ -206,13 +206,15 @@ class TestLocalReboot:
     def test_not_root_reports_the_failure_and_runs_nothing(
             self, client, rebooter, monkeypatch):
         monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
-        assert restart(client, "printer").status_code == 500
+        r = restart(client, "printer")
+        # no sudo next to a local Moonraker: the hint, not the raw error
+        assert r.status_code == 409 and "please restart" in r.json()["detail"]
         assert rebooter.ran == []
 
     def test_a_platform_without_geteuid_never_does(self, client, rebooter, monkeypatch):
         # Windows, where a dev backend runs against a real printer.
         monkeypatch.delattr(os, "geteuid", raising=False)
-        assert restart(client, "printer").status_code == 500
+        assert restart(client, "printer").status_code == 409
         assert rebooter.ran == []
 
     @pytest.mark.parametrize("url", ["http://192.168.178.82:7125",
@@ -234,7 +236,7 @@ class TestLocalReboot:
     def test_no_reboot_binary_reports_the_failure(self, main, client, rebooter, monkeypatch):
         monkeypatch.setattr(main.shutil, "which", lambda n, path=None: None)
         r = restart(client, "printer")
-        assert r.status_code == 500 and rebooter.ran == []
+        assert r.status_code == 409 and rebooter.ran == []
 
     def test_reboot_is_found_in_sbin_when_the_service_path_lacks_it(
             self, main, client, rebooter, monkeypatch):
@@ -348,3 +350,25 @@ class TestMockMode:
 
     def test_unknown_behaviours_are_refused_in_mock_mode_too(self, mock_client):
         assert restart(mock_client, "poweroff").status_code == 400
+
+
+class TestRestartCapability:
+    """GET /api/restart tells the web whether Restart Printer can work."""
+
+    def test_root_next_to_moonraker_can(self, main, client, monkeypatch):
+        monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+        monkeypatch.setattr(main.shutil, "which",
+                            lambda n, path=None: "/usr/sbin/reboot" if n == "reboot" else None)
+        monkeypatch.setattr(main, "MOONRAKER_URL", "http://127.0.0.1:7125")
+        assert client.get("/api/restart").json() == {"firmware": True, "printer": True}
+
+    def test_lava_without_sudo_cannot(self, main, client, monkeypatch):
+        monkeypatch.setattr(main.shutil, "which", lambda n, path=None: None)
+        monkeypatch.setattr(main, "MOONRAKER_URL", "http://127.0.0.1:7125")
+        assert client.get("/api/restart").json()["printer"] is False
+
+    def test_a_host_with_sudo_leaves_it_to_moonraker(self, main, client, monkeypatch):
+        monkeypatch.setattr(main.shutil, "which",
+                            lambda n, path=None: "/usr/bin/sudo" if n == "sudo" else None)
+        monkeypatch.setattr(main, "MOONRAKER_URL", "http://127.0.0.1:7125")
+        assert client.get("/api/restart").json()["printer"] is True

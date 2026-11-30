@@ -1,7 +1,25 @@
 #!/bin/bash
-if [ "${MULTIACE_MANAGED:-0}" = "1" ] || \
-   [ "${MULTIACE_MANAGED:-}" = "true" ] || \
-   [ -e "${MULTIACE_MANAGED_MARKER:-${MULTIACE_CONFIG_DIR:-/home/lava/printer_data/config}/extended/multiace/.multiace-managed}" ]; then
+# A platform that manages multiACE (e.g. the PAXX integration) leaves a
+# marker file and bind-mounts the Klipper modules. The marker lives on the
+# persistent config partition and survives a firmware flash: after a switch
+# to a firmware without that integration it stays behind and would block
+# every SSH install. Honour it when the platform environment says so, or
+# when ace.py is still a mount point; otherwise drop the stale marker.
+_ma_marker_default="${MULTIACE_CONFIG_DIR:-/home/lava/printer_data/config}/extended/multiace/.multiace-managed"
+_ma_marker="${MULTIACE_MANAGED_MARKER:-$_ma_marker_default}"
+_ma_managed=0
+if [ "${MULTIACE_MANAGED:-0}" = "1" ] || [ "${MULTIACE_MANAGED:-}" = "true" ]; then
+    _ma_managed=1
+elif [ -e "$_ma_marker" ]; then
+    if [ -n "${MULTIACE_MANAGED_MARKER:-}" ] || \
+       awk '$2 == "/home/lava/klipper/klippy/extras/ace.py" { f = 1 } END { exit f ? 0 : 1 }' /proc/mounts 2>/dev/null; then
+        _ma_managed=1
+    else
+        echo "multiACE: managed marker $_ma_marker found, but no platform integration is active - removing the stale marker" >&2
+        rm -f "$_ma_marker" || _ma_managed=1
+    fi
+fi
+if [ "$_ma_managed" = "1" ]; then
     echo "multiACE is managed by the platform; use its integration instead of uninstall_multiace.sh" >&2
     exit 2
 fi

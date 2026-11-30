@@ -900,6 +900,12 @@ def _parse_state(status: dict) -> dict:
         "pa_sync": bool(ace.get("pa_sync", True)),
         # Opt-in switch, default OFF; an older ace.py has no field.
         "remember_filament": remember_filament,
+        # Heads with a filament cutter; older ace.py: no field -> none.
+        "cut_heads": [int(h) for h in (ace.get("cut_heads") or [])],
+        # Slots locked against eject, ["<ace>_<slot>", ...] (0-based).
+        # Older ace.py: no field -> nothing locked.
+        "eject_lock": [str(k) for k in (ace.get("eject_lock") or [])
+                       if isinstance(k, str)],
         # RC522 tag read/write enabled - gates the picker "write to tag" button.
         "rc522": bool(ace.get("rc522", False)),
         # D11 Devices list (engine, additive since 1.30b): every place of
@@ -962,6 +968,8 @@ def _parse_state(status: dict) -> dict:
             "enabled_heads": bg.get("enabled_heads", []) or [],
             "busy":          bg.get("busy", []) or [],
             "load_mode":     bg.get("load_mode"),
+            # background load at print start; older engine: None
+            "initial_load":  bg.get("initial_load"),
         },
         # Per-material tip forming ([ace_tipform]) - the LIVE state (what
         # Klipper currently runs). The cfg may differ until a restart; the
@@ -1338,7 +1346,38 @@ async def _live_slots_async() -> list[dict]:
                 "slot":     slot.get("idx"),
                 "material": (slot.get("material") or "").strip(),
                 "color":    (slot.get("color") or "").strip().lower(),
+                # sub-type (support, matte, ...): the matcher prefers the
+                # slot whose sub-type matches the slicer profile's
+                "subtype":  (slot.get("subtype") or "").strip(),
             })
+    return out
+
+
+async def _eject_live_async() -> dict:
+    """{"eject_slots", "eject_lock"} for the livedata; {} when the printer
+    cannot be read (the plugin then offers no eject)."""
+    try:
+        parsed = _parse_state(await _query_state_gated())
+    except Exception:
+        return {}
+    return {"eject_slots": _eject_candidates(parsed),
+            "eject_lock": list(parsed.get("eject_lock") or [])}
+
+
+def _eject_candidates(parsed: dict) -> list[str]:
+    """Slots the after-print eject winds out, ["<ace>_<slot>", ...]."""
+    locked = set(parsed.get("eject_lock") or [])
+    out = []
+    for ace in parsed.get("aces", []) or []:
+        idx = ace.get("idx")
+        if not isinstance(idx, int) or ace.get("connected") is False:
+            continue
+        for slot in ace.get("slots", []) or []:
+            if slot.get("state") in ("empty", "nosensor"):
+                continue
+            key = "%d_%s" % (idx, slot.get("idx"))
+            if key not in locked:
+                out.append(key)
     return out
 
 
@@ -1432,10 +1471,20 @@ async def _head_mode_context() -> dict:
                        and isinstance(a.get("caps"), dict)
                        and a["caps"].get("lanes_concurrent") is True]
     empty_slots = []
+    # Occupied slots with no known material (no tag read, nothing set):
+    # not a preflight target, but not empty either - the views show them as
+    # "not set" instead of "empty", and a load proposal must not ask for a
+    # spool there.
+    unset_slots = []
     for a in parsed.get("aces", []) or []:
         for sl in a.get("slots", []) or []:
             if sl.get("state") == "empty":
                 empty_slots.append({"ace": a.get("idx"), "slot": sl.get("idx")})
+            elif (a.get("connected") is not False
+                  and a.get("presence_sensor") is not False
+                  and sl.get("state") != "nosensor"
+                  and sl.get("source") not in ("rfid", "override")):
+                unset_slots.append({"ace": a.get("idx"), "slot": sl.get("idx")})
     # Per-head nozzle diameters for the mixed-nozzle gate. Carried in head_ctx
     # rather than fetched separately because head_ctx is the ONE object both
     # preflight paths already receive - the backend passes it straight in, and
@@ -1461,9 +1510,17 @@ async def _head_mode_context() -> dict:
             "max_copies": _int_or(parsed.get("preflight_max_copies", 1), 1),
             "copies_strict": bool(parsed.get("preflight_copies_strict")),
             "empty_slots": empty_slots,
+            "unset_slots": unset_slots,
+            # eject-locked slots and whether the plans keep their spools
+            # where they are (send-prefs keep_locked, default on)
+            "eject_lock": list(parsed.get("eject_lock") or []),
+            "keep_locked": bool(_send_prefs_load().get("keep_locked", True)),
             "connected_aces": connected_aces,
             "concurrent_aces": concurrent_aces,
             "bg_available": bool(bgs.get("available")),
+            # [ace_bg_swap] initial_load; older engine: no key -> on
+            "bg_initial_load": bool(bgs.get("initial_load", True)),
+            "cut_heads": list(parsed.get("cut_heads") or []),
             "bg_heads": [int(h) for h in (bgs.get("enabled_heads") or [])]}
 
 
@@ -1634,7 +1691,8 @@ async def _run_preflight_pipeline(job_id: str, token: str, mode: str,
                                   queue_snapshot: dict | None = None,
                                   queue_replaces: str | None = None,
                                   deliver: str = "print",
-                                  head_scope: str = "all") -> None:
+                                  head_scope: str = "all",
+                                  eject: list | None = None) -> None:
     state = _PREFLIGHT_JOBS[job_id]
     pp = _load_post_processor()
     src = _PREFLIGHT_DIR / (token + ".gcode")
@@ -1701,6 +1759,15 @@ async def _run_preflight_pipeline(job_id: str, token: str, mode: str,
             await asyncio.to_thread(
                 _prepend_print_prefs, str(cur), str(nxt), bed_mesh, camera,
                 flow_cal)
+            cur, nxt = nxt, cur
+
+        ej = preflight_core.eject_slots(eject)
+        unload_after = preflight_core.eject_wants_unload(eject)
+        eject_all = preflight_core.eject_wants_all(eject)
+        if ej or unload_after or eject_all:
+            await asyncio.to_thread(
+                preflight_core.append_eject, str(cur), str(nxt), ej,
+                unload_after, eject_all)
             cur, nxt = nxt, cur
 
         prefs_line = (_print_prefs_line(bed_mesh, camera, flow_cal)
@@ -1790,6 +1857,11 @@ class _PreflightPrint(BaseModel):
     bed_mesh: bool = False
     camera:   bool = False
     flow_cal: bool = False
+    # After the print: slots to eject, [[ace, slot], ...] or ["a_s", ...],
+    # each an ACE_EJECT line after the end of the print; or ["unload"] =
+    # one ACE_UNLOAD_ALL_HEADS (the spools stay in the MMUs); or ["all"] =
+    # one ACE_EJECT_ALL (skips locked slots, parallel on an ace2k).
+    eject: list | None = None
     # Optional explicit slicer-T -> synthetic-T remap (ace*4+slot), set by the
     # web when the user manually reassigns slots in the slicer plan. When given
     # for mode=="slicer" the pipeline uses it verbatim instead of re-running the
@@ -1869,7 +1941,7 @@ async def preflight_print(req: _PreflightPrint) -> dict:
         req.head_copies, req.queue,
         _queue_snapshot(req.estimate, req.swaps) if req.queue else None,
         req.replaces if req.queue else None, req.deliver,
-        preflight_core.plan_scope(req.head_scope)))
+        preflight_core.plan_scope(req.head_scope), req.eject))
     return {"job_id": job_id, "filename": safe_name, "mode": req.mode,
             "deliver": req.deliver}
 
@@ -1961,6 +2033,10 @@ async def preflight_livedata() -> dict:
     return {
         "live_slots": live_slots,
         "head_ctx":   head_ctx,
+        # What "eject all after the print" winds out (every occupied slot
+        # of a connected unit, minus the eject lock; same rule as the web
+        # preflight's ejectSpools) and the locked slots themselves.
+        **(await _eject_live_async()),
         # The estimate's inputs, read fresh from ace.cfg on every run: the
         # worker outlives many preflights in one tab.
         "cost_params": _swap_cost_params(),
@@ -3133,6 +3209,22 @@ async def _reboot_here(cmd: str) -> None:
         raise HTTPException(500, f"reboot failed (rc={proc.returncode}): "
                                  f"{(out or b'').decode('utf-8', 'replace').strip()}")
 
+def _printer_reboot_possible() -> bool:
+    """False where the printer cannot be rebooted from here: Moonraker runs
+    its reboot through sudo, and a machine without sudo (the Snapmaker U1)
+    only reboots when this process may run reboot itself (root, same
+    machine). On an SSH install the web service runs as lava."""
+    if _local_reboot_command() is not None:
+        return True
+    return not (_moonraker_is_local() and shutil.which("sudo") is None)
+
+
+@app.get("/api/restart")
+async def restart_capability() -> dict:
+    """Which restarts the web can do on this printer."""
+    return {"firmware": True, "printer": _printer_reboot_possible()}
+
+
 @app.post("/api/restart")
 async def restart(request: Request, req: RestartRequest) -> dict:
     """Restart the firmware or the printer: a fixed behaviour, refused while
@@ -3155,6 +3247,11 @@ async def restart(request: Request, req: RestartRequest) -> dict:
         # there. Where this process runs as root on the printer itself, reboot
         # directly; anywhere else the failure is reported as it is.
         cmd = _local_reboot_command() if behavior == "printer" else None
+        if cmd is None and behavior == "printer" \
+                and not _printer_reboot_possible():
+            raise HTTPException(409, "the printer cannot be rebooted from "
+                                     "the web on this install - please "
+                                     "restart it")
         if cmd is None:
             raise HTTPException(e.response.status_code,
                                 f"moonraker: {_moonraker_error(e.response)}")
@@ -3172,6 +3269,76 @@ class _PrintPrefs(BaseModel):
     bed_mesh: bool = False
     camera:   bool = False
     flow_cal: bool = False
+
+
+# The send window's own choices, remembered on the printer so the web
+# preflight and the slicer plugin start from the same values: the print
+# preferences (bed mesh, camera, flow calibration) and what happens after
+# the print. Printer settings (air print, quad, ...) are not stored here,
+# the printer itself holds them (/api/orca/options).
+SEND_PREFS_FILE = os.environ.get(
+    "MULTIACE_SEND_PREFS_FILE",
+    os.path.join(_CFG_EXT_DIR, "multiace", "send_prefs.json"),
+)
+_AFTER_PRINT = ("none", "unload", "eject")
+_SEND_PREFS_DEFAULT = {"bed_mesh": False, "camera": False,
+                       "flow_cal": False, "after_print": "none",
+                       "keep_locked": True}
+
+
+def _send_prefs_clean(d) -> dict:
+    out = dict(_SEND_PREFS_DEFAULT)
+    if isinstance(d, dict):
+        for k in ("bed_mesh", "camera", "flow_cal", "keep_locked"):
+            if k in d:
+                out[k] = bool(d[k])
+        if d.get("after_print") in _AFTER_PRINT:
+            out["after_print"] = d["after_print"]
+    return out
+
+
+def _send_prefs_load() -> dict:
+    try:
+        return _send_prefs_clean(json.loads(
+            Path(SEND_PREFS_FILE).read_text(encoding="utf-8")))
+    except Exception:
+        return dict(_SEND_PREFS_DEFAULT)
+
+
+class _SendPrefs(BaseModel):
+    """None = leave as it is."""
+    bed_mesh:    bool | None = None
+    camera:      bool | None = None
+    flow_cal:    bool | None = None
+    after_print: str | None = None
+    keep_locked: bool | None = None
+
+
+@app.get("/api/send-prefs")
+async def send_prefs_get() -> dict:
+    """Remembered send-window choices (print preferences, after print)."""
+    return _send_prefs_load()
+
+
+@app.post("/api/send-prefs")
+async def send_prefs_set(req: _SendPrefs) -> dict:
+    """Store the send-window choices; returns the stored set."""
+    if req.after_print is not None and req.after_print not in _AFTER_PRINT:
+        raise HTTPException(422, "after_print must be none, unload or eject")
+    cur = _send_prefs_load()
+    for k, v in req.model_dump().items():
+        if v is not None:
+            cur[k] = v
+    cur = _send_prefs_clean(cur)
+    p = Path(SEND_PREFS_FILE)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        tmp.write_text(json.dumps(cur, indent=2), encoding="utf-8")
+        os.replace(str(tmp), str(p))
+    except OSError as e:
+        raise HTTPException(500, f"send prefs not saved: {e}")
+    return cur
 
 
 @app.post("/api/preflight/prefs")
@@ -3352,19 +3519,6 @@ async def export_spools() -> Response:
         headers={"Content-Disposition":
                  'attachment; filename="multiace_spools.json"'})
 
-@app.get("/api/orca/plugin")
-async def orca_plugin_download() -> Response:
-    """The OrcaSlicer plugin (one Python file) that ships with this
-    version. Install it in OrcaSlicer via Plugins > Install plugin."""
-    p = Path(__file__).resolve().parent / "orca_plugin" / "multiace_orca.py"
-    if not p.is_file():
-        raise HTTPException(404, "plugin file not installed")
-    return Response(
-        content=p.read_text(encoding="utf-8"),
-        media_type="text/x-python",
-        headers={"Content-Disposition":
-                 'attachment; filename="multiace_orca.py"'})
-
 class _SendOptions(BaseModel):
     """Printer settings a slicer plugin shows before sending. None = leave
     as it is."""
@@ -3374,6 +3528,11 @@ class _SendOptions(BaseModel):
     clean_bed: bool | None = None
     led_off:   bool | None = None
     replenish: bool | None = None
+    # detection sensitivity, "high" or "low"
+    noodle_sens:    str | None = None
+    clean_bed_sens: str | None = None
+    # [ace_bg_swap] initial_load (background load at print start)
+    bg_initial: bool | None = None
 
 
 async def _send_options_now() -> dict:
@@ -3403,7 +3562,12 @@ async def _send_options_now() -> dict:
         part = dd.get(name)
         if isinstance(part, dict) and "enable" in part:
             out[key] = main_on and bool(part.get("enable"))
+        if isinstance(part, dict) and part.get("sensitivity") in ("high", "low"):
+            out[key + "_sens"] = part["sensitivity"]
     out["_defect_main"] = main_on
+    bg = status.get("ace_bg_swap") or {}
+    if "initial_load" in bg:
+        out["bg_initial"] = bool(bg.get("initial_load"))
     return out
 
 
@@ -3423,11 +3587,19 @@ def _send_option_commands(now: dict, want: dict) -> list[str]:
     if changed("quad"):
         cmds.append("ACE_SET_QUAD_REPLENISH ENABLE=%d"
                     % int(bool(want["quad"])))
+    if changed("bg_initial"):
+        cmds.append("ACE_BG_SET_INITIAL_LOAD ENABLE=%d"
+                    % int(bool(want["bg_initial"])))
     parts = []
     for key, arg in (("noodle", "NOODLE_ENABLE"),
                      ("clean_bed", "CLEAN_BED_ENABLE")):
         if changed(key):
             parts.append("%s=%d" % (arg, int(bool(want[key]))))
+    for key, arg in (("noodle_sens", "NOODLE_SENSITIVITY"),
+                     ("clean_bed_sens", "CLEAN_BED_SENSITIVITY")):
+        v = want.get(key)
+        if v in ("high", "low") and key in now and v != now[key]:
+            parts.append("%s=%s" % (arg, v))
     if parts:
         if (not now.get("_defect_main", True)
                 and any(p.endswith("=1") for p in parts)):

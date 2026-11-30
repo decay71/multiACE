@@ -253,3 +253,19 @@ def test_retry_blocked_at_the_same_place_is_recognised():
     # no motion report (ACE Pro, ACE 2): every retry runs
     assert not same(None, None, 50)
     assert not same(('blocked', 370.0), None, 50)
+
+
+def test_retry_backs_off_no_more_than_the_feed_moved():
+    unit = FakeUnit(Reactor(), end_after=1.0, end={'mm': 0.0})
+    _bg, BG = _engine(unit)
+    back = BG.AceBgSwap._retry_back_mm
+    # HW 2026-11-30: a fresh spool not yet gripped (blocked after 0 mm)
+    # was pulled out of the inlet by the 50 mm retract of the retry
+    assert back(('blocked', 0.0), 50) == 0
+    assert back(('slip', 16.0), 50) == 16
+    assert back(('blocked', 1161.0), 50) == 50
+    # no motion report: the configured retract as before
+    assert back(None, 50) == 50
+    # no back-off, no same-place verdict
+    assert not BG.AceBgSwap._blocked_same_place(
+        ('blocked', 0.0), ('blocked', 0.0), 0)
