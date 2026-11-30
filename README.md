@@ -36,7 +36,7 @@ Send a sliced file from OrcaSlicer straight to the printer and assign it in the 
 
 
 
-## What's new in 1.94
+## What's new in 1.97 pre-release
 
 ### multiACE+ plugin for OrcaSlicer
 New: send and assign straight from OrcaSlicer, see [What makes it multiACE+](#what-makes-it-multiace). Needs multiACE+ 1.94 or newer.
@@ -45,6 +45,16 @@ For developers who want to build or update their own integration, the interface 
 - [LOADOUT_API.md](multiace/docs/LOADOUT_API.md) - reading the loadout, running the preflight in a plugin, the queue
 - [SEND_TO_MULTIACE.md](multiace/docs/SEND_TO_MULTIACE.md) - sending a file to the printer
 - [ENGINE_API.md](multiace/docs/ENGINE_API.md) - the gcode and runtime contract
+
+### Eject
+- Eject a single spool or all spools of an MMU from the dashboard or the mini panel. A head fed by that spool is unloaded first.
+- Lock spools against eject: a locked slot keeps its spool, skips "Eject all" and only ejects after confirmation. Example: keep your default filaments (like support materials) loaded and only swap the colors you need for the next print.
+- Print optimization keeps locked spools in place and plans around them.
+
+### Parallelization
+- Enhanced parallel load at print start in background mode: the start head loads first, the others load in pairs behind it. Can be switched on or off in the config tab and in the preflight.
+- Parallel background load for ace2k in multi mode.
+- Parallel eject per ace2k unit: all unloaded spools of a unit eject at the same time. ACE 2 and CFS Nano eject in one continuous move.
 
 ### Firmware flashing (thanks to @Tareku99)
 The ACE firmware flash in the Devices tab is simpler now: each unit flashes from its own card, shows the progress there, and an unplugged unit can be forgotten right next to its name.
@@ -55,6 +65,8 @@ The ACE firmware flash in the Devices tab is simpler now: each unit flashes from
 - A Spoolman address works without http://.
 - RESUME after a strand broke above the MMU gate no longer needs the old slot refilled.
 - ace2k images 0.16.0 and 0.17.0-alpha.1 and stock ACE 2 firmware 1.1.34 in the flash list.
+- Installer: the include is placed at the end of printer.cfg, never after the SAVE_CONFIG block.
+- Resistance detection learns a baseline per lane, so machines with high readings no longer pause on every swap.
 
 ## What's new in multiACE+ 1.91 
 
