@@ -9222,6 +9222,10 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
         except Exception as e:
             logging.info('[multiACE] FA re-arm after reconnect failed: %s' % e)
 
+    # How long a resume waits for another path that is reopening a unit
+    # (recovery ladder: 3 attempts with backoff and a 3 s verify each).
+    RESUME_REOPEN_WAIT_S = 20.0
+
     def _reopen_failed_aces_on_resume(self):
         """A comms-loss give-up PAUSE leaves the failed ACE dead: the recovery
         exhausted its retries and never reopened it, so its reader/writer
@@ -9234,6 +9238,27 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
         for idx in list(self._serial_failed_per_ace.keys()):
             if not self._serial_failed_per_ace.get(idx, False):
                 continue
+            # One open per unit at a time: the idle reconnect or the
+            # recovery ladder may be opening this unit right now (they set
+            # _reconnecting_per_ace and yield in _open_ace). Two opens at
+            # once left two readers, two writers and two transports. Wait
+            # for that open, then reopen only if the unit is still down,
+            # so a failed reconnect still ends in the comms-loss pause.
+            if self._reconnecting_per_ace.get(idx, False):
+                deadline = self.reactor.monotonic() + self.RESUME_REOPEN_WAIT_S
+                while (self._reconnecting_per_ace.get(idx, False)
+                       and self.reactor.monotonic() < deadline):
+                    self.reactor.pause(self.reactor.monotonic() + 0.1)
+                if self._reconnecting_per_ace.get(idx, False):
+                    logging.info('[multiACE] resume: MMU %d is still being '
+                                 'reopened by another path - leaving it to '
+                                 'that one' % self._raw(idx))
+                    continue
+                if not self._serial_failed_per_ace.get(idx, False):
+                    logging.info('[multiACE] resume: MMU %d came back while '
+                                 'resuming' % self._raw(idx))
+                    continue
+            self._reconnecting_per_ace[idx] = True
             try:
                 # FA re-arm is hooked to the post-handshake on_ready (the
                 # immediate _arm_fa_for later in _on_print_start races the
@@ -9244,6 +9269,8 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                 ok = False
                 logging.info('[multiACE] resume reopen MMU %d raised: %s'
                              % (idx, str(e)))
+            finally:
+                self._reconnecting_per_ace[idx] = False
             if ok:
                 self.log_always(
                     '[multiACE] resume: reopened MMU %s (was failed) - FA will '
