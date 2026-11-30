@@ -38,7 +38,7 @@ Send a sliced file from OrcaSlicer straight to the printer and assign it in the 
 
 ## What's new in 1.97 pre-release
 
-### multiACE+ plugin for OrcaSlicer (1.94 feature)
+### multiACE+ plugin for OrcaSlicer (1.94 feature enhanced)
 New: send and assign straight from OrcaSlicer, see [What makes it multiACE+](#what-makes-it-multiace). Needs multiACE+ 1.94 or newer.
 
 For developers who want to build or update their own integration, the interface is documented here:
