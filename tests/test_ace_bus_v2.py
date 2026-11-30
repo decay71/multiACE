@@ -400,6 +400,17 @@ class BusTest(unittest.TestCase):
             self.assertEqual(e.exception.errno, errno.EBADF)
         self.assertTrue(ask(new, 6, B.CMD_GET_INFO))
 
+    def test_taken_over_port_does_not_report_open(self):
+        # rishatgaliulin-stack on #227: ace.py registers a transport on
+        # is_open alone.
+        bus, old, new = self._two_opens()
+        self.assertFalse(old.is_open)
+        self.assertTrue(new.is_open)
+        old.close()
+        self.assertTrue(new.is_open)
+        new.close()
+        self.assertFalse(new.is_open)
+
     def test_closing_the_old_port_leaves_the_new_one(self):
         bus, old, new = self._two_opens()
         old.close()

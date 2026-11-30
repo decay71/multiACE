@@ -182,7 +182,9 @@ class UnitPort(object):
     # pyserial surface used by the V2 driver --------------------------------
     @property
     def is_open(self):
-        return self._open
+        # A port taken over by a newer open is no open port, also for a
+        # caller that only asks before it registers the transport.
+        return self._open and self._unit.port is self
 
     @property
     def in_waiting(self):
