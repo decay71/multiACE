@@ -208,7 +208,7 @@ class UnitPort(object):
         self._check()
         self._tx.extend(data)
         for frame in parse(self._tx):
-            self._bus.submit(self._unit, frame)
+            self._bus.submit(self._unit, frame, self)
         return len(data)
 
     def flush(self):
@@ -237,6 +237,8 @@ class UnitPort(object):
     def _check(self):
         if not self._open:
             raise OSError(errno.EBADF, 'port closed')
+        if self._unit.port is not self:
+            raise OSError(errno.EBADF, 'port taken over by a newer open')
         if not self._bus.alive:
             raise OSError(errno.EIO, 'ACE 2 bus %s lost' % self._bus.path)
         if self._unit.failed_port is self:
@@ -308,10 +310,22 @@ class V2Bus(object):
         while True:
             unit = self.unit_for(hexuid)
             if unit is not None and unit.present and self.alive:
+                # One owner per unit: a port still open is taken over, not
+                # refused - a transport nobody closed must not lock the
+                # unit out until a restart. Its next call raises.
                 with self._lock:
+                    old = unit.port
                     port = UnitPort(self, unit)
                     unit.port = port
                     unit.failed_port = None
+                    if old is not None:
+                        self._queue[:] = [i for i in self._queue
+                                          if i[0] is not unit]
+                if old is not None:
+                    logging.info('[multiACE] v2 bus %s: unit %s opened again, '
+                                 'its previous port is closed',
+                                 self.path, hexuid)
+                    old.wake()
                 return port
             if time.monotonic() >= deadline:
                 raise OSError(errno.ENODEV, 'ACE 2 unit %s not on bus %s'
@@ -325,7 +339,7 @@ class V2Bus(object):
             if unit.port is port:
                 unit.port = None
 
-    def submit(self, unit, frame):
+    def submit(self, unit, frame, port):
         if frame['addr'] & 0x80:
             return
         if self.addressed and frame['cmd'] in SHARED_BUS_BLOCKED:
@@ -334,6 +348,8 @@ class V2Bus(object):
                          self.path, frame['cmd'], uid_hex(unit.uid))
             return
         with self._lock:
+            if unit.port is not port:
+                return               # taken over since the port's own check
             self._queue.append((unit, frame, False))
         self._wake.set()
 
@@ -366,6 +382,9 @@ class V2Bus(object):
             except Exception as e:
                 logging.info('[multiACE] v2 bus %s lost: %s', self.path, e)
                 self._fail_bus()
+                # A cable that opens but fails at once is paced like one
+                # that does not open.
+                self._next_reopen = time.monotonic() + REOPEN_S
         self._close_serial()
 
     def _reopen(self):

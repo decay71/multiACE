@@ -362,6 +362,106 @@ class BusTest(unittest.TestCase):
         self.assertEqual(len(cannot), 1)
         self.assertTrue(any('opened again' in m for m in logs.output))
 
+    def test_cable_that_opens_but_fails_is_reopened_at_pace(self):
+        # rishatgaliulin-stack on #227: an I/O error on an open cable
+        # skipped the delay a failed open gets.
+        chain = FakeChain(FakeUnit(UID_A, 'x'))
+        chain.fail = True
+        opens = []
+        def factory(path):
+            opens.append(time.monotonic())
+            return chain
+        with mock.patch.object(B, 'REOPEN_S', 0.3):
+            bus = B.V2Bus('/dev/serial/by-path/fake-flap',
+                          serial_factory=factory)
+            self.buses.append(bus)
+            time.sleep(1.0)
+            tries = len(opens)
+            chain.fail = False
+            self.assertTrue(self.wait_for(
+                lambda: len(bus.present_paths()) == 1))
+        self.assertGreaterEqual(tries, 2)
+        self.assertLessEqual(tries, 5)
+
+    def _two_opens(self):
+        chain = FakeChain(FakeUnit(UID_A, 'x'), FakeUnit(UID_B, 'y'))
+        bus = self.make_bus(chain)
+        self.assertTrue(self.wait_for(lambda: len(bus.present_paths()) == 2))
+        return (bus, bus.open_unit(B.uid_hex(UID_A)),
+                bus.open_unit(B.uid_hex(UID_A)))
+
+    def test_second_open_takes_the_unit_over(self):
+        # rishatgaliulin-stack on #227: one owner per unit.
+        bus, old, new = self._two_opens()
+        for call in (lambda: old.read(1), lambda: old.in_waiting,
+                     lambda: old.write(host_frame(5, B.CMD_GET_INFO))):
+            with self.assertRaises(OSError) as e:
+                call()
+            self.assertEqual(e.exception.errno, errno.EBADF)
+        self.assertTrue(ask(new, 6, B.CMD_GET_INFO))
+
+    def test_closing_the_old_port_leaves_the_new_one(self):
+        bus, old, new = self._two_opens()
+        old.close()
+        self.assertTrue(ask(new, 7, B.CMD_GET_INFO))
+        new.close()
+        again = bus.open_unit(B.uid_hex(UID_A))
+        self.assertTrue(ask(again, 8, B.CMD_GET_INFO))
+
+    def test_taken_over_port_wakes_its_blocked_reader(self):
+        chain = FakeChain(FakeUnit(UID_A, 'x'))
+        bus = self.make_bus(chain)
+        self.assertTrue(self.wait_for(lambda: len(bus.present_paths()) == 1))
+        old = bus.open_unit(B.uid_hex(UID_A))
+        old.timeout = 5
+        got = []
+        def reader():
+            try:
+                old.read(1)
+            except OSError as e:
+                got.append(e.errno)
+        t = threading.Thread(target=reader, daemon=True)
+        t.start()
+        time.sleep(0.05)
+        bus.open_unit(B.uid_hex(UID_A))
+        t.join(1.0)
+        self.assertEqual(got, [errno.EBADF])
+
+    def test_frame_of_a_taken_over_port_is_not_sent(self):
+        # The takeover can land between the port's check and its submit.
+        bus, old, new = self._two_opens()
+        unit = bus.unit_for(B.uid_hex(UID_A))
+        frame = B.parse(bytearray(host_frame(9, B.CMD_GET_INFO)))[0]
+        bus.stop()
+        bus.join(2.0)
+        bus._queue[:] = []
+        bus.submit(unit, frame, old)
+        self.assertEqual(bus._queue, [])
+        bus.submit(unit, frame, new)
+        self.assertEqual(len(bus._queue), 1)
+
+    def test_concurrent_opens_leave_one_owner(self):
+        bus, _, _ = self._two_opens()
+        ports, gate = [], threading.Barrier(6)
+        def opener():
+            gate.wait()
+            ports.append(bus.open_unit(B.uid_hex(UID_A)))
+        threads = [threading.Thread(target=opener) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        def owns(p):
+            try:
+                p.in_waiting
+                return True
+            except OSError:
+                return False
+        owners = [p for p in ports if owns(p)]
+        self.assertEqual(len(ports), 6)
+        self.assertEqual(len(owners), 1)
+        self.assertTrue(ask(owners[0], 10, B.CMD_GET_INFO))
+
     def test_discover_never_blocks_the_caller(self):
         # decay71 #189 point 1: discovery runs on the Klipper reactor, so
         # it must return at once even while a new bus is still enumerating.
@@ -635,6 +735,65 @@ class ChainConfigTest(unittest.TestCase):
         self.assertEqual(started, [c1])
         from extras.ace_protocol_v2 import AceProtocolV2
         self.assertEqual(AceProtocolV2.chain_cables(), [c1])
+
+    def _scan(self, by_protocol, excluded=(), probe=lambda *a: True):
+        """_scan_ace_devices() over the given {protocol: paths}."""
+        from extras import ace as ace_mod
+        stub = mock.Mock()
+        stub._usb_stats = {'scans': 0}
+        stub._serials, stub._ace_devices = {}, []
+        stub._excluded_logged = set()
+        stub._ace_path_protocol = {}
+        stub._v2_probe_generic_usb = False
+        stub._excluded_ports = lambda: {
+            self.os.path.realpath(e): '[ace] exclude_ports' for e in excluded}
+        stub._probe_claim = probe
+        stub._order_units = lambda d: d
+        stub._active_protocols = list(by_protocol)
+        stub._v2_extra_usb_ids = ()
+        patches = [mock.patch.object(p, 'discover',
+                                     classmethod(lambda c, v=v: list(v)))
+                   for p, v in by_protocol.items()]
+        from extras.ace_protocol_v2 import AceProtocolV2
+        patches.append(mock.patch.object(AceProtocolV2, 'CHAIN', True))
+        for x in patches:
+            x.start()
+        try:
+            return ace_mod.MultiAce._scan_ace_devices(stub)
+        finally:
+            for x in patches:
+                x.stop()
+
+    def test_every_unit_of_a_chain_is_found(self):
+        # The units share their cable's real path: none may hide another.
+        from extras.ace_protocol_v2 import AceProtocolV2
+        c1, _ = self.link('by-path-usb1', 'ttyACM0')
+        c2, _ = self.link('by-path-usb2', 'ttyACM1')
+        paths = [c1 + '@' + '-'.join(['1' * 8] * 3), c1 + '@' + '-'.join(['2' * 8] * 3), c1 + '@' + '-'.join(['3' * 8] * 3),
+                 c2 + '@' + '-'.join(['4' * 8] * 3)]
+        self.assertEqual(self._scan({AceProtocolV2: paths}), paths)
+        self.assertEqual(self._scan({AceProtocolV2: paths}, excluded=[c1]),
+                         paths[3:])
+
+    def test_the_chain_claims_its_cable_from_other_drivers(self):
+        from extras.ace_protocol_v2 import AceProtocolV2
+        from extras.ace_protocol_cfs import AceProtocolCfs
+        c1, _ = self.link('by-path-usb1', 'ttyACM0')
+        alias, _ = self.link('by-id-usb1', 'ttyACM0')
+        probed = []
+        paths = [c1 + '@' + '-'.join(['1' * 8] * 3), c1 + '@' + '-'.join(['2' * 8] * 3)]
+        got = self._scan({AceProtocolV2: paths, AceProtocolCfs: [alias]},
+                         probe=lambda *a: probed.append(a) or True)
+        self.assertEqual(got, paths)
+        self.assertEqual(probed, [])
+
+    def test_a_cable_claimed_by_an_earlier_driver_is_no_chain(self):
+        from extras.ace_protocol_v2 import AceProtocolV2
+        from extras.ace_protocol_cfs import AceProtocolCfs
+        c1, _ = self.link('by-path-usb1', 'ttyACM0')
+        got = self._scan({AceProtocolCfs: [c1],
+                          AceProtocolV2: [c1 + '@' + '-'.join(['1' * 8] * 3)]})
+        self.assertEqual(got, [c1])
 
     def test_setup_stops_buses_when_chain_or_driver_off(self):
         for chain_on, driver_on in ((False, True), (True, False)):
