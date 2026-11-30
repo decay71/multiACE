@@ -267,6 +267,7 @@ async function doRewrite(jobId, msg) {
   py.globals.set("_prefs", JSON.stringify({
     bed_mesh: !!prefs.bedMesh, camera: !!prefs.camera,
     flow_cal: !!prefs.flowCal}));
+  py.globals.set("_eject", JSON.stringify(msg.eject || []));
 
   // Bridge the streaming-stage progress out to the main thread. set_stage maps
   // a coarse (stage, percent); the fine per-file callbacks stay no-ops for now
@@ -304,6 +305,19 @@ if _pf["bed_mesh"] or _pf["camera"] or _pf["flow_cal"]:
               else "/preflight/a.gcode")
     _core.prepend_print_prefs(_final, _other, _pf["bed_mesh"],
                               _pf["camera"], _pf["flow_cal"])
+    _final = _other
+_ej = _core.eject_slots(json.loads(_eject)) if hasattr(_core, "eject_slots") else []
+_unl = (_core.eject_wants_unload(json.loads(_eject))
+        if hasattr(_core, "eject_wants_unload") else False)
+_all = (_core.eject_wants_all(json.loads(_eject))
+        if hasattr(_core, "eject_wants_all") else False)
+if _ej or _unl or _all:
+    _other = ("/preflight/b.gcode" if _final == "/preflight/a.gcode"
+              else "/preflight/a.gcode")
+    if _unl or _all:
+        _core.append_eject(_final, _other, _ej, _unl, _all)
+    else:
+        _core.append_eject(_final, _other, _ej)
     _final = _other
 _final
 `);

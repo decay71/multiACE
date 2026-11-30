@@ -1456,6 +1456,9 @@ class SwapMixin:
         # Wrapper: a bg-wait park (see _wait_bg_op park=True) must never
         # outlive the command - whatever exit the body takes, the head
         # returns to the print position unless a capture consumed it.
+        _await = getattr(self, '_await_startup', None)
+        if _await is not None:
+            _await('ACE_SWAP_HEAD')
         self._bg_wait_parked = None
         # What this swap is, read BEFORE the body consumes it: the head's
         # current source and whether a finished background load is waiting

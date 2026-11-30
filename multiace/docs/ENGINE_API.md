@@ -72,6 +72,8 @@ values on the wire.
 | `ACE_LOAD_HEAD` | `HEAD=n [ACE=n] [SLOT=n]` | Load a toolhead from an ACE slot. A head without ACE (feeder, manual) loads via its side feeder; `ACE`/`SLOT` are ignored there. |
 | `ACE_UNLOAD_HEAD` | `HEAD=n [RETRACT_LENGTH=mm] [KEEP_HEAT=temp]` | Unload a head back to its ACE. `KEEP_HEAT>0` holds the hotend at `temp` (no cold cool-down). A head without ACE gets the tip-pull only; the strand is taken out at the side port. |
 | `ACE_UNLOAD_ALL_HEADS` | - | Unload every loaded head, heads without ACE included (tip-pull only). |
+| `ACE_EJECT` | `ACE=n SLOT=n [PULL=mm]` | Wind a spool out of its MMU slot: unwinds in short steps until the slot's input sensor reads empty, then `PULL` mm more (default `eject_pull`, 50). A head fed from the slot is unloaded first. Refused by hand while a print runs; a line of the print file runs (eject after the print). |
+| `ACE_EJECT_ALL` | `[PULL=mm]` | `ACE_EJECT` for every occupied slot of the connected MMUs. |
 | `ACE_SWAP_HEAD` | `HEAD=n ACE=n [SLOT=n] [ANTI_OOZE=mm] [INITIAL=1]` | Mid-print swap: unload current, load new. A no-op when the head already holds that ACE/slot. `ANTI_OOZE` = the end-of-swap retract, sized to the un-retract the following gcode will push back (default `swap_anti_ooze_retract`). `INITIAL=1` marks a swap inside the auto-load block at print start (parks at the discard position instead of restoring a print position). The flush length comes from `ACE_SET_PURGE`, not from a swap parameter. Skipped (log only) on a head without ACE (feeder, manual). |
 | `ACE_SWITCH` | `TARGET=n [AUTOLOAD=1]` | Make ACE `TARGET` the active device. |
 | `ACE_RETRACT` | `INDEX=n LENGTH=mm [SPEED=mm/s]` | Low-level retract of a slot. |

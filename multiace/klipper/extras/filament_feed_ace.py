@@ -1673,12 +1673,19 @@ class FilamentFeed:
                                 # backstopped in cmd_ACE_SWAP_HEAD's finally.
                                 self.ace._dwell_fan(True)
                                 _prev_end = None
+                                _back = load_retry_retract
                                 for load_attempt in range(load_retries + 1):
                                     if load_attempt > 0:
-                                        logging.info("[feed_loading] retry %d/%d: retracting %dmm",
-                                                     load_attempt, load_retries, load_retry_retract)
-                                        self.ace._retract(_ace_slot, load_retry_retract, self.ace.retract_speed, head=_head_idx)
-                                        self.ace.wait_ace_ready()
+                                        _back = self._retry_back_mm(_prev_end, load_retry_retract)
+                                        if _back <= 0:
+                                            logging.info("[feed_loading] retry %d/%d: the feed did not move"
+                                                         " the filament - re-push without backing off",
+                                                         load_attempt, load_retries)
+                                        else:
+                                            logging.info("[feed_loading] retry %d/%d: retracting %dmm",
+                                                         load_attempt, load_retries, _back)
+                                            self.ace._retract(_ace_slot, _back, self.ace.retract_speed, head=_head_idx)
+                                            self.ace.wait_ace_ready()
 
                                     _ll = self.ace.get_load_length(self.ace._active_device_index, _ace_slot)
                                     _motion_seq0 = self._unit_motion_seq()
@@ -1814,7 +1821,7 @@ class FilamentFeed:
                                                                    self.reactor.monotonic() - _feed_start,
                                                                    _motion_seq0)
                                     if load_attempt > 0 and self._blocked_same_place(
-                                            _prev_end, _end, load_retry_retract):
+                                            _prev_end, _end, _back):
                                         logging.info(
                                             "[feed_loading] attempt %d: MMU %d slot %d blocked"
                                             " again after %.0f mm, the place the last attempt"
@@ -4186,6 +4193,21 @@ class FilamentFeed:
     # within this of N came back to the place the attempt before stopped at.
     SAME_PLACE_TOL_MM = 10.0
 
+    @staticmethod
+    def _retry_back_mm(prev, retract_mm):
+        """How far a load retry backs off: the configured retract, but
+        never more than the failed feed moved the filament (prev = (stop,
+        mm) of a unit with a motion report). A feed that never gripped
+        (0 mm) backs off nothing: HW 2026-11-30, ace2k, a fresh spool not
+        yet in the drive was pulled out of the inlet by the 50 mm retract
+        of the retry. Without a motion report the configured retract."""
+        try:
+            if prev and prev[1] is not None:
+                return int(max(0., min(float(retract_mm), float(prev[1]))))
+        except (TypeError, ValueError, IndexError):
+            pass
+        return int(retract_mm)
+
     def _blocked_same_place(self, prev, cur, back_mm):
         """True when a retry feed ran into the same hard stop as the
         attempt before it: both ended by the unit itself (prev blocked or
@@ -4196,7 +4218,7 @@ class FilamentFeed:
         51-52 mm again; three of them per load only pushed the strand
         against the obstacle three more times."""
         try:
-            if not prev or not cur:
+            if not prev or not cur or float(back_mm) <= 0:
                 return False
             if prev[0] not in ('blocked', 'slip') or cur[0] != 'blocked':
                 return False

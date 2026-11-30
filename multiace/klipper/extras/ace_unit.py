@@ -34,7 +34,7 @@ STATIC_FIELDS = (
     'has_feed_check', 'flash_engine', 'v2_command_set', 'lanes_concurrent',
     'speed_unit', 'busy_reply', 'has_stable_id', 'freewheel_print_mode',
     'locate_method', 'calibration_feed', 'host_tag_session',
-    'buffer_relax', 'fa_stop_rollback',
+    'buffer_relax', 'fa_stop_rollback', 'move_reports',
 )
 
 # Caps derived from the firmware string and the Gen-1 probe.
@@ -102,6 +102,10 @@ REASONS = {
                     'lane back until the plunger is at rest (ace2k); a lane '
                     'left full pauses the assist of every lane on the unit '
                     '(the pulled switches share one input)',
+    'move_reports': 'the unit reports every move with its measured length '
+                    'and end reason, and stops a running unwind on request '
+                    '(ace2k per lane, CFS Nano per unit); true from the '
+                    'start, before the first move left a report',
     'fa_stop_rollback': 'the feed assist is switched off with a 5 mm '
                         'rollback (ACE Pro); a unit that takes '
                         'stop_feed_assist alone must not get it: on the '
@@ -223,7 +227,8 @@ def _none_fields():
               'lanes_concurrent', 'bootloader_held', 'rc522_tunnel',
               'can_write_tags', 'insert_bites_while_busy', 'dryer_flag_bits',
               'gen1_tunnel', 'tag_read', 'freewheel_print_mode',
-              'host_tag_session', 'buffer_relax', 'fa_stop_rollback'):
+              'host_tag_session', 'buffer_relax', 'fa_stop_rollback',
+              'move_reports'):
         d[k] = False
     d['community_fw'] = ''
     return d

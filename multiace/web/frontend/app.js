@@ -275,6 +275,7 @@ createApp({
       tool_map: {},
       confirm_commands: false,
       remember_filament: false,
+      eject_lock: [],
       spoolman_url: "",
       spoolman_auto: false,
       spool_mode: "local",
@@ -591,6 +592,7 @@ createApp({
       state.tool_map = (s.tool_map && typeof s.tool_map === "object") ? s.tool_map : {};
       state.confirm_commands = !!s.confirm_commands;
       state.remember_filament = !!s.remember_filament;
+      state.eject_lock = Array.isArray(s.eject_lock) ? s.eject_lock : [];
       state.spoolman_url = s.spoolman_url || "";
       state.spoolman_auto = !!s.spoolman_auto;
       state.spool_mode = s.spool_mode || "local";
@@ -778,13 +780,23 @@ createApp({
       _scheduleAdvance();
     }
     function _scheduleAdvance() {
-      if (cmdQueueRunning) return;
       // A batch is on its way: its items are still 'queued' until the POST
       // resolves, so without this the next pass would send them a second
       // time, one by one.
       if (sendingAll.value) return;
       if (cmdPaused.value) return;
       if (cmdQueue.value.length === 0) return;
+      // In the panel nothing waits in the browser: a command that comes in
+      // while another one runs or a swap is active goes to the printer at
+      // once (macro-batch hands it over without waiting), Klipper queues it
+      // behind the running one. Held here, it died with the window or tile
+      // (two ejects, window closed during the first: the second never ran).
+      if (panelMode && (cmdQueueRunning || state.swap_in_progress)
+          && cmdQueue.value.some(it => it.status === 'queued')) {
+        sendAllToPrinter();
+        return;
+      }
+      if (cmdQueueRunning) return;
       // Klipper processes gcode serially: a Load/Unload swap holds
       // its slot for 5-15 min. POSTing /api/macro while
       // state.swap_in_progress would just block waiting for the
@@ -2545,6 +2557,39 @@ createApp({
         .some(th => !th.manual && !th.feeder && _headHoldsFilament(th));
       if (!staged.length || rest) run("ACE_UNLOAD_ALL_HEADS");
     }
+    // Eject: wind the spool of a slot out of its MMU (ACE_EJECT). A head fed
+    // from the slot is unloaded by the engine first.
+    function ejectLocked(ace, slot) {
+      return (state.eject_lock || []).includes(ace + "_" + slot);
+    }
+    function setEjectLock(ace, slot, on) {
+      run("ACE_SET_EJECT_LOCK", {ACE: ace, SLOT: slot, LOCK: on ? 1 : 0});
+    }
+    function ejectSlot(ace, slot) {
+      if (_blockIfPrinting()) return;
+      if (ace == null || slot == null) return;
+      if (ejectLocked(ace, slot)) {
+        // Locked: always ask, then eject past the lock.
+        if (!window.confirm(t("ui.confirm.eject_locked",
+                              {ace: dispIdx(ace), slot: dispIdx(slot)}))) return;
+        run("ACE_EJECT", {ACE: ace, SLOT: slot, FORCE: 1});
+        return;
+      }
+      if (!_confirmCmd("ui.confirm.eject_slot",
+                       {ace: dispIdx(ace), slot: dispIdx(slot)})) return;
+      run("ACE_EJECT", {ACE: ace, SLOT: slot});
+    }
+    function ejectAll(ace) {
+      if (_blockIfPrinting()) return;
+      if (ace !== undefined && ace !== null) {
+        // mini panel: only the MMU it shows
+        if (!_confirmCmd("ui.confirm.eject_all_mmu", {ace: dispIdx(ace)})) return;
+        run("ACE_EJECT_ALL", {ACE: ace});
+        return;
+      }
+      if (!_confirmCmd("ui.confirm.eject_all")) return;
+      run("ACE_EJECT_ALL");
+    }
     function cancelUnloadAll() {
       run("ACE_UNLOAD_ALL_CANCEL");
     }
@@ -2633,6 +2678,10 @@ createApp({
     function bgMode() {
       const m = (state.bg_swap || {}).load_mode;
       return m === "none" ? "unload" : (m || "full");
+    }
+    async function setBgInitial(on) {
+      await headSet("macro", {name: "ACE_BG_SET_INITIAL_LOAD", args: {ENABLE: on ? 1 : 0}},
+                    t("ui.config.bg_initial"));
     }
     async function setBgMode(ev) {
       const mode = ev.target.value;
@@ -4636,8 +4685,10 @@ createApp({
     function orcaProfile() {
       window.open(`${API}/orca/profile`, "_blank");
     }
+    // The plugin lives on the OrcaSlicer plugin hub, not on the printer.
+    const ORCA_PLUGIN_URL = "https://cloud.orcaslicer.com/app/plugins/shared-plugins/3a9455df-8d2c-45a1-b95b-e3fa7e2d85f8";
     function orcaPlugin() {
-      window.open(`${API}/orca/plugin`, "_blank");
+      window.open(ORCA_PLUGIN_URL, "_blank", "noopener");
     }
     // Virtual tools 4.. with their current ACE/slot target (tool_map entry
     // or the formula), for the Config-tab list. Display numbers 1-based.
@@ -6344,6 +6395,15 @@ createApp({
     }
     function restartNoteDown() { if (_restartAwaitDown) _restartSeenDown = true; }
     function restartNoteBack() { if (_restartSeenDown) restartNoticeClear(); }
+    // false where the backend cannot reboot the printer (SSH install on the
+    // U1: the web runs as lava, Moonraker's reboot needs sudo).
+    const canRebootPrinter = ref(true);
+    async function loadRestartCapability() {
+      try {
+        const r = await fetch(`${API}/restart`);
+        if (r.ok) canRebootPrinter.value = (await r.json()).printer !== false;
+      } catch (_) {}
+    }
     const restartOffered = computed(() => !updateState.managed
       && !["printing", "paused"].includes(state.printer_state));
     function restartNow(behavior) {
@@ -7230,10 +7290,125 @@ createApp({
       // Stock PA calibration ("flow calibration") behind the auto-load block;
       // off = the slicer's SET_PRESSURE_ADVANCE placeholder prints (issue #115).
       flowCal: false,
+      // After the print: "none" | "unload" (heads) | "eject" (every
+      // unlocked spool). Remembered on the printer (/api/send-prefs).
+      afterPrint: "none",
+      // The plans keep eject-locked spools where they are (send-prefs
+      // keep_locked, default on; the printer reads it into head_ctx).
+      keepLocked: true,
+      // Printer settings the send window offers (/api/orca/options):
+      // options = the printer's values when the dialog opened, want = what
+      // the dialog shows; the difference is applied when the print starts.
+      options: {},
+      optionsWant: {},
       // true when this report was produced in-browser (Pyodide worker) rather
       // than by the printer backend - selects the local rewrite+upload path.
       local: false,
     });
+    // Eject after the print: every occupied MMU slot that is not locked
+    // against eject (filament dialog).
+    const ejectSpools = computed(() => {
+      const out = [];
+      for (const a of (state.aces || [])) {
+        if (a.connected === false) continue;
+        for (const sl of (a.slots || [])) {
+          if (sl.state === 'empty' || sl.state === 'nosensor') continue;
+          if (ejectLocked(a.idx, sl.idx)) continue;
+          out.push({key: a.idx + "_" + sl.idx, ace: a.idx, slot: sl.idx,
+                    color: sl.color || "", material: sl.material || ""});
+        }
+      }
+      return out;
+    });
+    function ejectList() {
+      if (preflight.afterPrint === "unload") return ["unload"];
+      // One ACE_EJECT_ALL at the end: skips locked slots itself and
+      // ejects the lanes of an ace2k at the same time.
+      if (preflight.afterPrint === "eject") return ejectSpools.value.length ? ["all"] : [];
+      return [];
+    }
+    // Send-window choices: loaded on every preflight, stored on change.
+    let _sendPrefsLoaded = false;
+    async function loadSendWindow() {
+      _sendPrefsLoaded = false;
+      try {
+        const r = await fetch(`${API}/send-prefs`);
+        if (r.ok) {
+          const p = await r.json();
+          preflight.bedMesh = !!p.bed_mesh;
+          preflight.camera = !!p.camera;
+          preflight.flowCal = !!p.flow_cal;
+          preflight.afterPrint = ["none", "unload", "eject"].includes(p.after_print)
+            ? p.after_print : "none";
+          preflight.keepLocked = p.keep_locked !== false;
+        }
+      } catch (_) {}
+      try {
+        const r = await fetch(`${API}/orca/options`);
+        const o = r.ok ? await r.json() : {};
+        preflight.options = o;
+        preflight.optionsWant = Object.assign({}, o);
+      } catch (_) {
+        preflight.options = {};
+        preflight.optionsWant = {};
+      }
+      _sendPrefsLoaded = true;
+    }
+    watch(() => [preflight.bedMesh, preflight.camera, preflight.flowCal,
+                 preflight.afterPrint], () => {
+      if (!_sendPrefsLoaded) return;
+      fetch(`${API}/send-prefs`, {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({bed_mesh: !!preflight.bedMesh,
+                              camera: !!preflight.camera,
+                              flow_cal: !!preflight.flowCal,
+                              after_print: preflight.afterPrint})}).catch(() => {});
+    });
+    // "Don't move locked spools": stored on the printer, then the plans are
+    // computed again (the planner reads it from head_ctx).
+    async function setKeepLocked(on) {
+      preflight.keepLocked = !!on;
+      try {
+        await fetch(`${API}/send-prefs`, {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({keep_locked: !!on})});
+      } catch (_) {}
+      if (preflightFile) _runPreflight(preflightFile);
+    }
+    const PF_OPTION_KEYS = ["airprint", "quad", "replenish", "noodle", "clean_bed", "led_off", "bg_initial"];
+    function pfOptionShown(k) {
+      if (!(k in (preflight.options || {}))) return false;
+      // background load at print start: only where background swaps run
+      if (k === "bg_initial") return state.mode === "head" || multiBgPossible();
+      return true;
+    }
+    function pfOptionToggle(k, on) {
+      preflight.optionsWant = Object.assign({}, preflight.optionsWant, {[k]: !!on});
+    }
+    function pfSensToggle(k) {
+      const sk = k + "_sens", cur = preflight.optionsWant[sk];
+      if (cur !== "high" && cur !== "low") return;
+      preflight.optionsWant = Object.assign({}, preflight.optionsWant,
+                                            {[sk]: cur === "high" ? "low" : "high"});
+    }
+    // Apply the changed printer settings before the print starts (the
+    // plugin does the same at send). Throws on a refusal.
+    async function applyPfOptions() {
+      const want = {}, have = preflight.options || {};
+      for (const k of Object.keys(preflight.optionsWant || {})) {
+        if (k.startsWith("_")) continue;
+        if (preflight.optionsWant[k] !== have[k]) want[k] = preflight.optionsWant[k];
+      }
+      if (!Object.keys(want).length) return;
+      const r = await fetch(`${API}/orca/options`, {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(want)});
+      if (!r.ok) {
+        const b = await r.json().catch(() => ({}));
+        throw new Error(typeof b.detail === "string" ? b.detail : `${r.status} ${r.statusText}`);
+      }
+      preflight.options = Object.assign({}, have, want);
+    }
     function triggerUpload() { uploadInput.value && uploadInput.value.click(); }
     function tierLabel(tier) {
       const t_map = {
@@ -7719,6 +7894,118 @@ createApp({
     // colours are 6-digit hex, the placeholder is exactly "#444".
     function chipBg(c) {
       return c && c !== "#444" ? c : "var(--nt-nocolor, #444)";
+    }
+    // Sub-type (support, matte, ...), same rule as the printer's matcher
+    // (post-processor subtype_key): a keyword wherever it stands, basic and
+    // generic count as none.
+    const SUBTYPE_KEYWORDS = ["support", "matte", "silk", "cf", "gf", "metal",
+      "marble", "wood", "glow", "translucent", "sparkle", "galaxy", "tough",
+      "rapid", "lite", "aero", "hf"];
+    const _SUBTYPE_NONE = ["generic", "basic", "none", "for", "default"];
+    function subKey(text, material) {
+      const toks = String(text || "").split("@")[0].toLowerCase()
+        .split(/[^a-z0-9+]+/).filter(Boolean);
+      for (const k of SUBTYPE_KEYWORDS) if (toks.includes(k)) return k;
+      const mat = String(material || "").toLowerCase().split(/[^a-z0-9+]+/).filter(Boolean);
+      return toks.filter(x => !mat.includes(x) && !_SUBTYPE_NONE.includes(x)).join(" ");
+    }
+    // The text for a warning when colour t lands on a spool of another
+    // known sub-type; "" when both agree or one side has none.
+    function pfSubWarn(ti, slotSubtype, slotMaterial) {
+      const r = preflight.report;
+      const c = r && (r.slicer_colors || []).find(x => x.t === ti);
+      const a = c && c.subkey, b = subKey(slotSubtype, slotMaterial);
+      if (!a || !b || a === b) return "";
+      return t("ui.preflight.subtype_differs", {a: c.subtype || a, b: slotSubtype || b});
+    }
+    // Filament check, like the Orca plugin: the grams a plan takes from one
+    // spool (slicer footer, per colour) against the spool's remaining
+    // weight. Rows are {t, kind: 'ace'|'pin', ace, slot, head}; only spools
+    // with a known weight are checked.
+    function pfNeedG(tt) {
+      const r = preflight.report;
+      const c = r && (r.slicer_colors || []).find(x => x.t === tt);
+      const v = c ? c.need_g : null;
+      return (v === null || v === undefined) ? null : Number(v);
+    }
+    function _pfRowKey(row) {
+      return row.kind === "pin" ? ("h" + row.head) : (row.ace + "-" + row.slot);
+    }
+    function _pfRowSpool(row) {
+      return row.kind === "pin" ? spoolForHead(row.head)
+                                : spoolForSlot(row.ace, row.slot);
+    }
+    function pfShortT(rows, tt) {
+      // Warning text for the spool colour tt takes from in this plan, or "".
+      const row = (rows || []).find(r => r.t === tt);
+      if (!row) return "";
+      const key = _pfRowKey(row);
+      let need = 0, any = false;
+      for (const r of rows) {
+        if (_pfRowKey(r) !== key) continue;
+        const g = pfNeedG(r.t);
+        if (g !== null) { need += g; any = true; }
+      }
+      const sp = _pfRowSpool(row);
+      if (!any || !sp || sp.weight_g === undefined || sp.weight_g === null) return "";
+      const has = Number(sp.weight_g);
+      if (!(need > has)) return "";
+      return t("ui.preflight.spool_short",
+               {need: Math.round(need), has: Math.round(has)});
+    }
+    function pfShortSummary(rows) {
+      // One line per spool that falls short, for the hint above the print
+      // button.
+      const out = [], seen = new Set();
+      for (const r of (rows || [])) {
+        const key = _pfRowKey(r);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const w = pfShortT(rows, r.t);
+        if (!w) continue;
+        const place = r.kind === "pin"
+          ? t("ui.preflight.feeder_head", {n: dispIdx(r.head)})
+          : ("MMU " + dispIdx(r.ace) + " / Slot " + dispIdx(r.slot));
+        out.push(place + ": " + w);
+      }
+      return out;
+    }
+    function _pfAceRow(tt, slot) {
+      return slot ? {t: tt, kind: "ace", ace: slot.ace, slot: slot.slot} : null;
+    }
+    function pfRowsMulti(mode) {
+      const r = preflight.report;
+      const plan = r && r.plans && r.plans[mode];
+      return sortedMapping(plan).map(m => _pfAceRow(
+        m.t, mode === "slicer" ? slicerEffectiveSlot(m.t) : m.slot))
+        .filter(Boolean);
+    }
+    function pfRowsForca() {
+      const r = preflight.report;
+      return ((r && r.slicer_colors) || [])
+        .map(c => _pfAceRow(c.t, slicerEffectiveSlot(c.t))).filter(Boolean);
+    }
+    function pfRowsHead(hp) {
+      const r = preflight.report;
+      if (!r) return [];
+      if ((hp || "loadout") === "loadout") {
+        return (r.slicer_colors || []).map(c => {
+          const tg = _headTargetById(headEffectiveTargetId(c.t));
+          if (!tg) return null;
+          return tg.kind === "pin" ? {t: c.t, kind: "pin", head: tg.head}
+                                   : {t: c.t, kind: "ace", ace: tg.ace, slot: tg.slot};
+        }).filter(Boolean);
+      }
+      // proposals: a spool that moves there or a copy to load is not the
+      // spool in the slot now - those rows are not checked
+      return headPlanMapping(hp)
+        .filter(m => m.kind !== "none" && m.tier !== "fallback" && m.tier !== "copy")
+        .map(m => m.kind === "pin" ? {t: m.t, kind: "pin", head: m.head}
+                                   : {t: m.t, kind: "ace", ace: m.ace, slot: m.slot});
+    }
+    function headTargetSubtype(id) {
+      const tg = _headTargetById(id);
+      return (tg && tg.subtype) || "";
     }
     function headTargetColor(id) {
       const tg = _headTargetById(id);
@@ -8552,6 +8839,7 @@ createApp({
         preflight.headCopies = null;
         preflight.copyPlan = null;
         preflight.proposalCopies = null;
+        loadSendWindow();
       } finally {
         uploading.value = false;
         preflight.busy  = false;
@@ -8590,6 +8878,7 @@ createApp({
         preflight.headCopies = null;
         preflight.copyPlan = null;
         preflight.proposalCopies = null;
+        loadSendWindow();
       } catch (e) {
         preflight.error = e.message || String(e);
       } finally {
@@ -9102,11 +9391,13 @@ createApp({
             payload.headCopies = headCopiesEffective();
           }
         }
+        await applyPfOptions();
         const live = await loadLiveSlotsForPreflight();
         payload.liveSlots = live.live_slots;
         payload.headCtx   = live.head_ctx;
         // The worker writes the print-preference marker (and moves the flow
         // calibration) with the same preflight_core pass the printer uses.
+        payload.eject = ejectList();
         payload.printPrefs = {bedMesh: !!preflight.bedMesh,
                               camera: !!preflight.camera,
                               flowCal: !!preflight.flowCal};
@@ -9200,9 +9491,11 @@ createApp({
       const FIRST_POLL_MS  = 250;
       const POLL_MS        = 500;
       try {
+        await applyPfOptions();
         const body = {token: rep.token, mode,
                       bed_mesh: !!preflight.bedMesh, camera: !!preflight.camera,
-                      flow_cal: !!preflight.flowCal, queue: !!queue};
+                      flow_cal: !!preflight.flowCal, queue: !!queue,
+                      eject: ejectList()};
         if (queue) {
           Object.assign(body, queueSnapshot(mode, headPlan));
           if (preflight.replaces) body.replaces = preflight.replaces;
@@ -9890,6 +10183,7 @@ createApp({
 
     let resizeObserver = null;
     onMounted(async () => {
+      loadRestartCapability();
       // Page loaded straight into the spools tab (stored tab) - the watcher
       // never fires for that, so trigger the idle push here too.
       if (tab.value === "spools") spoolmanIdlePush();
@@ -10422,7 +10716,7 @@ createApp({
       panelMode, panelAce, panelAceIdx, panelSlotHead, panelPages, panelPage, panelPageId, panelFeederHeads, setPanelPage,
       panelSlotHeadLoaded, panelSlotActive, panelSlotLabel, panelSlotOp,
       panelMini, fullUiHref, uiTheme, uiThemeChoice, uiLight, setUiTheme, spoolPct, gaugeColor, thSettingsOpen, slotGaugePct, slotGaugeLabel, headGaugePct, headGaugeText,
-      slotTitle, switchAce, loadSlot, slotIsEmpty, aceFlashEngine, aceHasDryer, aceHasDecoder, loadFeederHead, slotLoadedInHead, loadAll, unloadHead, unloadAll, cancelUnloadAll, anyUnloading, setHeadManual, setHeadFeeder, setHeadAce, headToggle, headSelect, aceOptionsForHead, headAceOf, aceProtoTitle, unitDriverLabel, assignUnit, forgetUnit, renameUnit, locateUnit, devNameValue, devNameInput, devNameCommit, deviceStatus, deviceDriver, driverOnlyActive, driverToggle, driverNote, driversRestartNeeded, perAceCount, aceCfwTitle, visibleAces, unwiredAces, gridAces, openHeadPicker, isToolheadOccupied, slotHeadHasNoAce, needsReload, toolheadOps, bgEnabledFor, multiBgPossible, setBgHead, bgMode, setBgMode, setPickupCleaning, setConfirmCommands, setRememberFilament, setPaSync, setAutoDry, autoDryValue, autoDryInput, autoDryCommit, autoDryPairInvalid, autoDryFieldError, autoDryEnable, autoDrySetMaster, autoDryMasters, spoolmanUrl, spoolmanBusy, spoolmanStatusText, saveSpoolmanUrl, setSpoolmanAuto, spoolmanSync,
+      slotTitle, switchAce, loadSlot, slotIsEmpty, aceFlashEngine, aceHasDryer, aceHasDecoder, loadFeederHead, slotLoadedInHead, loadAll, unloadHead, unloadAll, ejectSlot, ejectAll, ejectSpools, ejectLocked, setEjectLock, PF_OPTION_KEYS, pfOptionShown, pfOptionToggle, pfSensToggle, cancelUnloadAll, anyUnloading, setHeadManual, setHeadFeeder, setHeadAce, headToggle, headSelect, aceOptionsForHead, headAceOf, aceProtoTitle, unitDriverLabel, assignUnit, forgetUnit, renameUnit, locateUnit, devNameValue, devNameInput, devNameCommit, deviceStatus, deviceDriver, driverOnlyActive, driverToggle, driverNote, driversRestartNeeded, perAceCount, aceCfwTitle, visibleAces, unwiredAces, gridAces, openHeadPicker, isToolheadOccupied, slotHeadHasNoAce, needsReload, toolheadOps, bgEnabledFor, multiBgPossible, setBgHead, bgMode, setBgMode, setBgInitial, setPickupCleaning, setConfirmCommands, setRememberFilament, setPaSync, setAutoDry, autoDryValue, autoDryInput, autoDryCommit, autoDryPairInvalid, autoDryFieldError, autoDryEnable, autoDrySetMaster, autoDryMasters, spoolmanUrl, spoolmanBusy, spoolmanStatusText, saveSpoolmanUrl, setSpoolmanAuto, spoolmanSync,
       spoolmanConnected, spoolmanUrlSet, setSpoolMode, smQuery, smRows, smError, smBusy, smOpen, smSearchDebounced, smAdopt,
       smPing, smPingInfo, spoolmanPing, spoolQuery, smPick, smPickTarget, smAdoptStaged,
       spoolBadgeCls, spoolBadgeLabel, headTileEmpty, orcaProfile, orcaPlugin, virtualTools, virtualToolGroups, toolTargetOptions, setToolMapTarget, colorName, setToolMap, resetToolMap, setAirprintDetection, setQuadReplenish, setQuadFirst, setPurgeMatrix, setPurgePolicy, resetPurgeCustom, purgeResetBusy, purgePolicyValue, purgePolicyInput, FILAMENT_SWATCHES, knownColors, knownColorChips, pickerHexInput, pickerGaugePct, pickerSubline, sameSwatch, pickerTouch, pickerRfidSku, pickerTagFormat, pickerCodeKind, pickerUidExtra, tagFormatLabel, pickerHeadTag, pickerHeadKind, spoolDdOpen, spoolDdPick, spoolDdCurrent, headRfidBusy, headRfidNote, readHeadRfid,
@@ -10459,7 +10753,7 @@ createApp({
       snapshots, selectedSnapshot, snapshotPreview, saveSnapshot, loadSnapshot, deleteSnapshot,
       config, configLog, configLoadError, showRawConfig, toggleRawConfig, configForm, rebootNeeded,
       cfgDiff, okConfigDiff, cancelConfigDiff,
-      printerRebootNeeded, restartNotice, restartOffered, restartNow, notifWantsReboot,
+      printerRebootNeeded, restartNotice, restartOffered, canRebootPrinter, restartNow, notifWantsReboot,
       aceHeadsRightSide,
       loadConfig, saveConfigForm, saveConfigRaw, setMode,
       tipform, loadTipform, tipformAddRow, tipformRemoveRow, saveTipform, tipformRestartPending, tipformNameOptions,
@@ -10473,7 +10767,7 @@ createApp({
       slotKey, textOn, slicerSlotOptions, slicerEffectiveSlot, onSlicerSlotChange,
       slicerSwapsDisplay,
       headTargets, headTargetOptions, headEffectiveTargetId, headTargetLabel,
-      headTargetColor, chipBg, headTargetLabelById, onHeadTargetChange, headSwapsDisplay,
+      headTargetColor, chipBg, headTargetLabelById, pfSubWarn, pfShortT, pfShortSummary, pfRowsMulti, pfRowsForca, pfRowsHead, headTargetSubtype, onHeadTargetChange, headSwapsDisplay,
       hmDropOpen, hmDropUp, hmDropMax, hmDdToggle, hmDdClose, hmDdPick,
       pfPlanSel, pfEst, pfTimelineSegs, pfEstCounts, pfEstDelta, pfEstStale, pfPlanList, pfPlanFeasible, pfPlanSwaps, pfPlanFlush, pfPlanBg, pfSelected, pfRecommended, pfPlanTitle, pfGoLabel, pfPrintSelected,
       headFeasible, headPlanFeasible, headPlanSwaps, headPlanBg, headPlanFlushG, headPlanBgLabel, headSlicerHex,
@@ -10481,7 +10775,7 @@ createApp({
       headMaxCopies, headCopiesEffective, headCopyPlan, headCopyList, copySlotLabel, setPreflightCopies,
       headCopiesStrict, setPreflightCopiesStrict,
       headPlanMapping, multiTopology, slotHead, pinLabel,
-      pfScope, pfScopeAvailable, pfScopeActive, setPfScope,
+      pfScope, pfScopeAvailable, pfScopeActive, setPfScope, setKeepLocked,
       updateState, updateCheck, updateApply,
       debugState, debugEnable, debugDisable,
       navItems, topItems, subItems, topActive, openNav,

@@ -44,13 +44,13 @@ KNOWN_ACE2K = {
                "sha256": "fb94d890dfba34cdf7d5003f0800a3debcb9086d579190d952"
                          "aa582d9882fedd",
                "tested": ""},
-    # Pre-release of tobecwb: the dryer learns its heater's rate (for units
-    # whose dryer stopped with 'fault (response)' on 230 V). Flashing it
-    # erases the unit's config page.
-    "0.17.0-alpha.1": {"md5": "6d017f0ce98622b61a7724db7ef74f8c",
-                       "sha256": "f014b23f1f12a159c1107b74c7a54dd71f52ac07c0"
-                                 "19fe5c77b4b39d056caccc",
-                       "tested": ""},
+    # The dryer learns its heater's rate (for units whose dryer stopped with
+    # 'fault (response)' on 230 V). Flashing it erases the unit's config
+    # page.
+    "0.17.0": {"md5": "19211bab28eb116b079278d8efaecfd9",
+               "sha256": "c205e953b5f0ec4fbb0a4055a78367d8933ccc4abf8fb20a19"
+                         "77f124ccd3b589",
+               "tested": ""},
 }
 
 # The release assets of tobecwb's repository: one image per version under

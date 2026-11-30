@@ -262,3 +262,17 @@ def test_inline_retry_rule():
     assert not same(('distance', 1918.0), ('blocked', 51.0), 50)
     assert not same(None, ('blocked', 51.0), 50)
     assert not same(('blocked', 784.0), None, 50)
+
+
+def test_inline_retry_backs_off_no_more_than_the_feed_moved():
+    H.load_ace()
+    F = importlib.import_module(H.PKG + '.filament_feed_ace')
+    cls = [c for c in vars(F).values() if isinstance(c, type)
+           and '_retry_back_mm' in vars(c)][0]
+    back = cls._retry_back_mm
+    assert back(('blocked', 0.0), 50) == 0
+    assert back(('slip', 16.0), 50) == 16
+    assert back(('distance', 1918.0), 50) == 50
+    assert back(None, 50) == 50
+    obj = object.__new__(cls)
+    assert not obj._blocked_same_place(('blocked', 0.0), ('blocked', 0.0), 0)

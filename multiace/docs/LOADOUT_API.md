@@ -17,6 +17,8 @@ engine) and `SEND_TO_MULTIACE.md` (the upload endpoint in detail).
 | `POST /api/preflight/prefs` | 1.90 |
 | `"deliver": "return"`, `GET /api/preflight/result` | 1.94 |
 | `GET` and `POST /api/orca/options`, `GET /api/orca/spools` | 1.94 |
+| `"eject"` in `POST /api/preflight/print` | 1.95 |
+| `eject_slots`, `eject_lock` in `livedata` | 1.95 |
 
 `GET /api/version` answers on every version; an endpoint the printer does
 not have answers 404. Build for that: check, and fall back.
@@ -214,6 +216,13 @@ that (a second fetch answers 410, an unfetched file goes after ten minutes).
 A failed job answers 409 with the reason. `deliver` defaults to `"print"`
 (the printer uploads and starts the file) and cannot be combined with
 `queue`.
+
+`"eject": ["a_s", ...]` (or `[[a, s], ...]`) adds an `ACE_EJECT` line per
+slot after the end of the print (before `; EXECUTABLE_BLOCK_END`, else at the
+end): the head the slot feeds is unloaded and the spool wound out of its MMU.
+For "eject all after the print" send `livedata`'s `eject_slots`: every occupied
+slot of a connected MMU except the ones the user locked against eject
+(`eject_lock`, same `"a_s"` form). The printer skips a locked slot anyway.
 
 ---
 

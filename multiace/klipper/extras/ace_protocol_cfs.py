@@ -1105,6 +1105,7 @@ class AceProtocolCfs(AceProtocol):
         # No feed assist to end: stop_feed_assist sends nothing, and the
         # 5 mm rollback would unlock the box and move a loaded strand.
         'fa_stop_rollback': False,
+        'move_reports': True,
         'self_stops_on_resistance': True,
         'has_decoder': False,
         'v1_fa_health_log': False,

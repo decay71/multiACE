@@ -217,10 +217,19 @@
    ],
    "_wt_persist": [
     "AceBgSwap.cmd_ACE_BG_SET_HEAD",
+    "AceBgSwap.cmd_ACE_BG_SET_INITIAL_LOAD",
     "AceBgSwap.cmd_ACE_BG_SET_MODE"
    ],
    "apply_purge_policy": [
     "AceBgSwap._load_core"
+   ],
+   "forget_head_cut": [
+    "AceBgSwap._load_bookkeeping"
+   ],
+   "head_was_cut": [
+    "AceBgSwap._unload_core",
+    "AceBgSwap.cmd_ACE_BG_SWAP",
+    "AceBgSwap.cmd_ACE_BG_UNLOAD"
    ],
    "heat_foreign_since": [
     "AceBgSwap._release_heat"

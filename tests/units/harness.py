@@ -1444,6 +1444,14 @@ class Harness:
 
     def ready(self):
         self.printer.send_event('klippy:ready')
+        # The MMU startup runs as a reactor callback after the ready
+        # handlers (_startup_connect); drive it to its end here, so a
+        # scenario starts where it did when the startup ran inside ready.
+        self.reactor.run_until(self.clock.now)
+        n = 0
+        while getattr(self.inst, '_startup_pending', False) and n < 2000:
+            self.reactor.run_until(self.clock.now + 0.05)
+            n += 1
         self.trace('ready', 'done')
 
     # -- printer-side events a scenario raises ------------------------------

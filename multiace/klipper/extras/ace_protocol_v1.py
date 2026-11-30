@@ -49,6 +49,7 @@ class AceProtocolV1(AceProtocol):
         'host_tag_session': False,
         'buffer_relax': False,
         'fa_stop_rollback': True,
+        'move_reports': False,
         'self_stops_on_resistance': False,
         'has_decoder': False,
         'v1_fa_health_log': True,

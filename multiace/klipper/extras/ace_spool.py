@@ -1271,8 +1271,11 @@ class SpoolMixin:
                     dist = sum((a - b) ** 2
                                for a, b in zip(tag_rgb, sp_rgb)) ** 0.5
                     if any(sp_rgb) and dist > SPOOL_COLOR_WARN_DIST:
+                        _sm = spool.get('spoolman_id')
                         self.log_warn(self._t('msg.spool_tag_color_mismatch',
                             id=spool.get('id', '?'),
+                            name=(('SM%s ' % _sm) if _sm else '')
+                            + self._spool_label(spool),
                             table='#%s' % sp_hex.upper(),
                             tag='#%02X%02X%02X' % tuple(tag_rgb),
                             ace=self._disp(ace_idx) if ace_idx is not None else '?',

@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sys
+import queue
 import time
 from pathlib import Path
 
@@ -432,13 +433,13 @@ class TestSwitchOn:
             'x;"multiACE+ - assign and send"') is None
 
 
-def test_backend_serves_the_plugin_file():
+def test_the_printer_no_longer_serves_the_plugin():
+    # The plugin comes from the OrcaSlicer plugin hub (Config tab link).
     import main
     from fastapi.testclient import TestClient
     r = TestClient(main.app).get("/api/orca/plugin")
-    assert r.status_code == 200
-    assert "multiace_orca.py" in r.headers["content-disposition"]
-    assert r.text == SRC.read_text(encoding="utf-8")
+    assert r.status_code != 200 or "multiace_orca.py" not in r.headers.get(
+        "content-disposition", "")
 
 
 class TestSendOptions:
@@ -471,6 +472,20 @@ class TestSendOptions:
         assert main._send_option_commands(now, {"noodle": True}) == [
             "DEFECT_DETECTION_CONFIG MAIN_ENABLE=1 NOODLE_ENABLE=1"]
 
+    def test_sensitivity_change_adds_its_argument(self):
+        import main
+        now = dict(self.NOW, noodle=True, noodle_sens="low",
+                   clean_bed_sens="high")
+        assert main._send_option_commands(
+            now, {"noodle_sens": "high", "clean_bed_sens": "high"}) == [
+            "DEFECT_DETECTION_CONFIG NOODLE_SENSITIVITY=high"]
+        assert main._send_option_commands(now, {"noodle_sens": "x"}) == []
+
+    def test_window_options_keep_sensitivities(self):
+        assert plugin.wanted_options(
+            {"noodle": 1, "noodle_sens": "high", "clean_bed_sens": "mid",
+             "x": True}) == {"noodle": True, "noodle_sens": "high"}
+
     def test_prefs_go_into_the_print_body(self):
         report = {"token": "t", "slicer_colors": [
             {"t": 0, "hex": "#fff", "material": "PLA"}],
@@ -482,6 +497,35 @@ class TestSendOptions:
         body = plugin.print_body(report, view, {"0": "slot-0-0"},
                                  {"bed_mesh": True, "camera": False})
         assert body.get("bed_mesh") is True and "camera" not in body
+
+    def test_eject_goes_into_the_print_body(self):
+        report = {"token": "t", "slicer_colors": [
+            {"t": 0, "hex": "#fff", "material": "PLA"}],
+            "live_slots": [{"ace": 0, "slot": 0, "material": "PLA",
+                            "color": "#fff"}],
+            "plans": {"slicer": {"mapping": [
+                {"t": 0, "slot": {"ace": 0, "slot": 0}}]}}}
+        view = plugin.build_view(report)
+        body = plugin.print_body(report, view, {"0": "slot-0-0"},
+                                 eject=["0_0", "1_2", "bad", 3])
+        assert body["eject"] == ["0_0", "1_2"]
+        body = plugin.print_body(report, view, {"0": "slot-0-0"})
+        assert "eject" not in body
+        body = plugin.print_body(report, view, {"0": "slot-0-0"},
+                                 eject=["unload"])
+        assert body["eject"] == ["unload"]
+        body = plugin.print_body(report, view, {"0": "slot-0-0"},
+                                 eject=["all"])
+        assert body["eject"] == ["all"]
+
+    def test_local_rewrite_unloads_the_heads(self, tmp_path):
+        import preflight_core as core
+        src = tmp_path / "a.gcode"
+        src.write_text("G1 X1\n; EXECUTABLE_BLOCK_END\n")
+        out = tmp_path / "b.gcode"
+        core.append_eject(str(src), str(out), [], True)
+        txt = out.read_text()
+        assert "ACE_UNLOAD_ALL_HEADS" in txt and "ACE_EJECT" not in txt
 
     def test_the_window_choice_reaches_the_printer(self, pf, job):
         _, c, _ = pf
@@ -811,7 +855,11 @@ class TestPlanButtons:
     def test_printable_plans_become_buttons(self):
         v = plugin.build_view(self.REP)
         # layer is not feasible, color would put PLA on a PETG spool
-        assert [p["key"] for p in v["plans"]] == ["loaded", "optimize"]
+        assert [p["key"] for p in v["plans"] if not p.get("off")] \
+            == ["loaded", "optimize"]
+        # the plan the printer could not make shows greyed with its reason
+        off = [p for p in v["plans"] if p.get("off")]
+        assert [p["key"] for p in off] == ["layer"] and not off[0]["choice"]
         opt = v["plans"][1]
         assert opt["choice"] == {"0": "slot-0-0", "1": "slot-0-1"}
         assert opt["swaps"] == 0 and opt["total_s"] == 600
@@ -1085,3 +1133,319 @@ def test_a_real_all_slots_plan_prints_or_is_refused_with_a_reason(pf, job):
     else:
         engine.rewrite(body, str(job))
         assert plugin.PROCESSED_MARKER in job.read_bytes()
+
+
+class TestSlicerSubtype:
+    """Two filaments of the same colour (one a support profile) must be
+    told apart in the window: the subtype comes from the slicer's
+    filament_settings_id."""
+
+    def test_profiles_from_the_config_block(self, tmp_path):
+        f = tmp_path / "x.gcode"
+        f.write_text("; head\nG1 X1\n; CONFIG_BLOCK_START\n"
+                     '; filament_settings_id = "Generic PLA @U1";'
+                     '"Generic PLA Support @U1";"Bambu PETG HF"\n')
+        assert plugin.slicer_profiles(str(f)) == [
+            "Generic PLA @U1", "Generic PLA Support @U1", "Bambu PETG HF"]
+
+    def test_sub_is_the_words_after_the_material(self):
+        assert plugin._profile_sub("Generic PLA Support @U1", "PLA") \
+            == "Support"
+        assert plugin._profile_sub("Generic PLA @U1", "PLA") == ""
+        assert plugin._profile_sub("Bambu PETG HF", "PETG") == "HF"
+
+    def test_no_line_no_profiles(self, tmp_path):
+        f = tmp_path / "y.gcode"
+        f.write_text("G1 X1\n")
+        assert plugin.slicer_profiles(str(f)) == []
+
+
+class TestEjectNeedsThePrinter:
+    """Eject symbols only show when the printer's code can append the
+    ACE_EJECT lines (multiACE+ 1.95 on)."""
+
+    REPORT = {"token": "t", "slicer_colors": [
+        {"t": 0, "hex": "#fff", "material": "PLA"}],
+        "live_slots": [{"ace": 0, "slot": 0, "material": "PLA",
+                        "color": "#fff"}],
+        "plans": {"slicer": {"mapping": [
+            {"t": 0, "slot": {"ace": 0, "slot": 0}}]}}}
+
+    class Printer:
+        def options(self):
+            return {}
+
+        def live_sources(self):
+            return {}
+
+        def spools(self):
+            return {}
+
+    class Engine:
+        def __init__(self, core, eject_slots=("0_0",)):
+            self.core = core
+            self.eject_slots = (None if eject_slots is None
+                                else list(eject_slots))
+
+        def can_count(self):
+            return False
+
+    def _view(self, tmp_path, engine):
+        f = tmp_path / "x.gcode"
+        f.write_text("G1 X1\n")
+        return plugin.window_view(self.Printer(), engine, self.REPORT,
+                                  str(f), thumb={})
+
+    def test_new_printer_code_can(self, tmp_path):
+        core = type("C", (), {"append_eject": staticmethod(lambda *a: None)})
+        assert self._view(tmp_path, self.Engine(core))["can_eject"] is True
+        assert self._view(tmp_path,
+                          self.Engine(core))["can_eject_all"] is False
+        core2 = type("C", (), {"append_eject": staticmethod(lambda *a: None),
+                               "eject_wants_all": staticmethod(lambda r: 1)})
+        assert self._view(tmp_path,
+                          self.Engine(core2))["can_eject_all"] is True
+
+    def test_old_printer_code_cannot(self, tmp_path):
+        assert self._view(tmp_path, self.Engine(object()))["can_eject"] is False
+
+    def test_printer_side_rewrite_cannot(self, tmp_path):
+        assert self._view(tmp_path, None)["can_eject"] is False
+
+    def test_printer_without_eject_list_cannot(self, tmp_path):
+        core = type("C", (), {"append_eject": staticmethod(lambda *a: None)})
+        v = self._view(tmp_path, self.Engine(core, eject_slots=None))
+        assert v["can_eject"] is False
+
+    def test_eject_list_comes_from_the_printer(self, tmp_path):
+        core = type("C", (), {"append_eject": staticmethod(lambda *a: None)})
+        v = self._view(tmp_path, self.Engine(core, eject_slots=["0_1", "1_2"]))
+        assert v["eject_slots"] == ["0_1", "1_2"]
+
+    def test_unload_needs_the_printer_code(self, tmp_path):
+        core = type("C", (), {"append_eject": staticmethod(lambda *a: None)})
+        assert self._view(tmp_path, self.Engine(core))["can_unload"] is False
+        core2 = type("C", (), {"append_eject": staticmethod(lambda *a: None),
+                               "eject_wants_unload": staticmethod(lambda r: 0)})
+        assert self._view(tmp_path, self.Engine(core2))["can_unload"] is True
+
+    def test_engine_takes_the_list(self):
+        e = plugin.LocalEngine.__new__(plugin.LocalEngine)
+        e._take({"eject_slots": ["0_0", 3, "1_1"]})
+        assert e.eject_slots == ["0_0", "1_1"]
+        e._take({})
+        assert e.eject_slots is None
+
+
+class TestEjectCandidates:
+    """/api/preflight/livedata: every occupied slot of a connected unit,
+    minus the eject lock."""
+
+    def test_rule(self):
+        import main
+        parsed = {"eject_lock": ["0_1"], "aces": [
+            {"idx": 0, "slots": [{"idx": 0, "state": "ready"},
+                                 {"idx": 1, "state": "ready"},
+                                 {"idx": 2, "state": "empty"},
+                                 {"idx": 3, "state": "nosensor"}]},
+            {"idx": 1, "connected": False,
+             "slots": [{"idx": 0, "state": "ready"}]}]}
+        assert main._eject_candidates(parsed) == ["0_0"]
+
+
+class TestSendPrefsOnThePrinter:
+    """The window's remembered choices live on the printer (shared with the
+    web preflight); an older printer keeps the window's own memory."""
+
+    def test_round_trip_through_the_printer(self, monkeypatch, tmp_path):
+        from fastapi.testclient import TestClient
+        from .test_mock_mode import _load_main
+        monkeypatch.setenv("MULTIACE_SEND_PREFS_FILE",
+                           str(tmp_path / "sp.json"))
+        main = _load_main(monkeypatch, tmp_path, mock=False)
+        p = ClientPrinter(TestClient(main.app))
+        assert p.send_prefs()["after_print"] == "none"
+        view = {"send_prefs": p.send_prefs()}
+        plugin.remember_send_prefs(p, view, {
+            "prefs": {"bed_mesh": True, "camera": 0},
+            "after_print": "eject"})
+        assert p.send_prefs() == {"bed_mesh": True, "camera": False,
+                                  "flow_cal": False, "after_print": "eject",
+                                  "keep_locked": True}
+        # no after-print choice shown: the stored one stays
+        plugin.remember_send_prefs(p, view, {"prefs": {"flow_cal": True}})
+        got = p.send_prefs()
+        assert got["after_print"] == "eject" and got["flow_cal"] is True
+
+    def test_older_printer_has_no_store(self):
+        class Old(plugin.Printer):
+            def __init__(self):
+                super().__init__("http://u1/multiace")
+                self.posts = []
+
+            def get_json(self, path, timeout=None):
+                err = plugin.PrinterError("not found")
+                err.status = 404
+                raise err
+
+            def post_json(self, path, body, timeout=None):
+                self.posts.append(path)
+
+        p = Old()
+        assert p.send_prefs() is None
+        plugin.remember_send_prefs(p, {"send_prefs": None},
+                                   {"prefs": {"bed_mesh": True}})
+        assert p.posts == []
+
+    def test_view_carries_the_printer_memory(self, tmp_path):
+        class P(TestEjectNeedsThePrinter.Printer):
+            def send_prefs(self):
+                return {"bed_mesh": True, "after_print": "unload"}
+
+        f = tmp_path / "x.gcode"
+        f.write_text("G1 X1\n")
+        v = plugin.window_view(P(), None, TestEjectNeedsThePrinter.REPORT,
+                               str(f), thumb={})
+        assert v["send_prefs"]["after_print"] == "unload"
+        v = plugin.window_view(TestEjectNeedsThePrinter.Printer(), None,
+                               TestEjectNeedsThePrinter.REPORT, str(f),
+                               thumb={})
+        assert v["send_prefs"] is None
+
+
+class TestUnsetSlots:
+    """Occupied slots without a known material show as 'occupied, not set'
+    and a load proposal asks to set them, not to load a spool."""
+
+    def test_view_carries_them_and_a_proposal_says_set(self):
+        rep = {"head_mode": True, "token": "t",
+               "slicer_colors": [{"t": 0, "hex": "#ffffff",
+                                  "material": "PLA"}],
+               "targets": [{"id": "slot-0-0", "kind": "ace", "ace": 0,
+                            "slot": 0, "material": "PLA",
+                            "color": "#ffffff"}],
+               "plans": {"loadout": {"mapping": [
+                   {"t": 0, "target_id": "slot-0-0"}]},
+                   "optimize": {"feasible": True, "mapping": [
+                       {"t": 0, "kind": "ace", "ace": 1, "slot": 2,
+                        "head": 1}]}},
+               "unset_slots": [{"ace": 1, "slot": 2}, {"ace": 1}]}
+        v = plugin.build_view(rep)
+        assert v["unset_slots"] == ["1_2"]
+        card = [p for p in v["plans"] if p.get("scope") == "all"][0]
+        assert card["todo"] == [{"tid": "slot-1-2", "t": 0, "why": "set"}]
+        ghost = [x for x in v["targets"] if x["id"] == "slot-1-2"][0]
+        assert ghost["unset"] is True
+
+    def test_engine_head_ctx_feeds_the_window(self, tmp_path):
+        class E(TestEjectNeedsThePrinter.Engine):
+            head_ctx = {"unset_slots": [{"ace": 0, "slot": 3}]}
+
+        f = tmp_path / "x.gcode"
+        f.write_text("G1 X1\n")
+        v = plugin.window_view(TestEjectNeedsThePrinter.Printer(),
+                               E(object()), TestEjectNeedsThePrinter.REPORT,
+                               str(f), thumb={})
+        assert v["unset_slots"] == ["0_3"]
+
+
+def test_local_rewrite_ejects_all_in_one_line(tmp_path):
+    import preflight_core as core
+    if not hasattr(core, "eject_wants_all"):
+        pytest.skip("core without eject_wants_all")
+    src = tmp_path / "a.gcode"
+    src.write_text("G1 X1\n; EXECUTABLE_BLOCK_END\n")
+    out = tmp_path / "b.gcode"
+    core.append_eject(str(src), str(out), [], False, True)
+    txt = out.read_text()
+    assert txt.count("ACE_EJECT_ALL") == 1 and "ACE_EJECT ACE=" not in txt
+
+
+class TestPopOut:
+    """Display, camera or the mini view in a second, non-modal window."""
+
+    class Win:
+        def __init__(self, kw):
+            self.kw, self.posts, self.closed = kw, [], False
+
+        def post(self, m):
+            self.posts.append(m)
+
+        def close(self):
+            self.closed = True
+
+    class Ui:
+        WINDOW_MODAL, WINDOW_MODELESS = 1, 0
+
+        def __init__(self):
+            self.made = []
+
+        def create_window(self, **kw):
+            self.made.append(TestPopOut.Win(kw))
+            return self.made[-1]
+
+    def test_old_host_cannot(self):
+        assert plugin.PopOut.possible(FakeUi([])) is False
+        pop = plugin.PopOut(FakeUi([]), object(), queue.Queue())
+        assert pop.open("panel", "", "x", "http://u1/multiace/?panel=1") \
+            is False
+
+    def test_panel_window(self):
+        ui, inbox = self.Ui(), queue.Queue()
+        pop = plugin.PopOut(ui, object(), inbox)
+        assert pop.open("panel", "", "multiACE+ mini", "http://p/?panel=1")
+        w = ui.made[0]
+        assert w.kw["style"] == 0 and "window.orca.postMessage" in w.kw["html"]
+        w.kw["on_message"]({"action": "ready"})
+        assert inbox.get_nowait() == {"action": "ready", "src": "pop"}
+        pop.ready()
+        assert w.posts == [{"type": "setup", "kind": "panel", "cam": "",
+                            "panel": "http://p/?panel=1", "light": None,
+                            "sources": []}]
+        # open again while it is open: the same window switches source
+        pop.open("cam", "c1", "cam", "")
+        assert len(ui.made) == 1 and w.posts[-1]["kind"] == "cam"
+        pop.switch("screen", "")
+        assert w.posts[-1]["kind"] == "screen"
+        pop.close()
+        assert w.closed
+        w.kw["on_message"]({"action": "touch"})
+        assert inbox.empty()
+
+    def test_size_is_remembered(self, monkeypatch):
+        monkeypatch.setattr(plugin, "_pop_size", {})
+        ui = self.Ui()
+        pop = plugin.PopOut(ui, object(), queue.Queue())
+        pop.open("panel", "", "x", "u")
+        assert (ui.made[0].kw["width"], ui.made[0].kw["height"]) \
+            == plugin.POP_SIZE
+        pop.remember(1000, 640)
+        pop.remember("x", 5)
+        pop.close()
+        pop.open("panel", "", "x", "u")
+        assert (ui.made[1].kw["width"], ui.made[1].kw["height"]) \
+            == (1000, 640)
+
+
+def test_pop_window_starts_at_the_display_size(monkeypatch):
+    import struct
+    import zlib
+    png = (b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR"
+           + struct.pack(">II", 480, 320) + b"\x08\x02\x00\x00\x00"
+           + struct.pack(">I", zlib.crc32(b"")))
+    assert plugin.image_size(png) == (480, 320)
+    jpg = (b"\xff\xd8\xff\xe0\x00\x04ab\xff\xc0\x00\x11\x08"
+           + struct.pack(">HH", 272, 480) + b"\x03" + b"\x00" * 9)
+    assert plugin.image_size(jpg) == (480, 272)
+    assert plugin.image_size(b"nope") is None
+
+    class P:
+        def screen_frame(self, etag=None):
+            return png, "image/png", None
+
+    monkeypatch.setattr(plugin, "_pop_size", {})
+    w, h = plugin.pop_start_size(P())
+    assert h - plugin.POP_TABS_H == 600
+    assert w == round((600 - plugin.POP_TITLE_H) * 480 / 320)
+    monkeypatch.setattr(plugin, "_pop_size", {"wh": (700, 400)})
+    assert plugin.pop_start_size(P()) == (700, 400)

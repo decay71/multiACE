@@ -1,9 +1,27 @@
 #!/bin/bash
 set -e
 
-if [ "${MULTIACE_MANAGED:-0}" = "1" ] || \
-   [ "${MULTIACE_MANAGED:-}" = "true" ] || \
-   [ -e "${MULTIACE_MANAGED_MARKER:-${MULTIACE_CONFIG_DIR:-/home/lava/printer_data/config}/extended/multiace/.multiace-managed}" ]; then
+# A platform that manages multiACE (e.g. the PAXX integration) leaves a
+# marker file and bind-mounts the Klipper modules. The marker lives on the
+# persistent config partition and survives a firmware flash: after a switch
+# to a firmware without that integration it stays behind and would block
+# every SSH install. Honour it when the platform environment says so, or
+# when ace.py is still a mount point; otherwise drop the stale marker.
+_ma_marker_default="${MULTIACE_CONFIG_DIR:-/home/lava/printer_data/config}/extended/multiace/.multiace-managed"
+_ma_marker="${MULTIACE_MANAGED_MARKER:-$_ma_marker_default}"
+_ma_managed=0
+if [ "${MULTIACE_MANAGED:-0}" = "1" ] || [ "${MULTIACE_MANAGED:-}" = "true" ]; then
+    _ma_managed=1
+elif [ -e "$_ma_marker" ]; then
+    if [ -n "${MULTIACE_MANAGED_MARKER:-}" ] || \
+       awk '$2 == "/home/lava/klipper/klippy/extras/ace.py" { f = 1 } END { exit f ? 0 : 1 }' /proc/mounts 2>/dev/null; then
+        _ma_managed=1
+    else
+        echo "multiACE: managed marker $_ma_marker found, but no platform integration is active - removing the stale marker" >&2
+        rm -f "$_ma_marker" || _ma_managed=1
+    fi
+fi
+if [ "$_ma_managed" = "1" ]; then
     echo "multiACE is managed by the platform; use its integration instead of install_multiace.sh" >&2
     exit 2
 fi
@@ -30,6 +48,40 @@ KINEMATICS_DIR="${HOME_DIR}/klipper/klippy/kinematics"
 CONFIG_DIR="${HOME_DIR}/printer_data/config/extended"
 MULTIACE_DIR="${CONFIG_DIR}/multiace"
 PRINTER_CFG="${HOME_DIR}/printer_data/config/printer.cfg"
+
+# place_ace_include FILE: make FILE carry exactly one [include extended/ace.cfg]
+# at the end of the regular config: right before Klipper's SAVE_CONFIG
+# marker, or at the very end when there is none. The end, not the top: the
+# stock sections must load before [ace] (their T4..T31 macros, and their
+# klippy:ready handlers must run before ours, which waits for the MMUs),
+# the order every U1 install had. An include anywhere else is moved there.
+# Sets PLACE_RESULT to added, moved or kept. Works with BusyBox and GNU awk.
+place_ace_include() {
+    _f="$1"
+    _inc='[include extended/ace.cfg]'
+    _marker='^#[*]# <-+ SAVE_CONFIG'
+    _has=0; grep -q '^\[include extended/ace\.cfg\]' "$_f" && _has=1
+    # Every include line is taken out and one is put back at the end of
+    # the regular config. Blank lines are held back until a non-blank line
+    # follows, so a moved include leaves no stray blank lines behind.
+    awk -v m="$_marker" -v inc="$_inc" '
+        /^\[include extended\/ace\.cfg\][ \t]*$/ {next}
+        /^[ \t]*$/ {if (out) blank++; next}
+        !done && $0 ~ m {
+            if (out) print ""
+            print inc; print ""; blank=0; done=1; out=1}
+        {while (blank > 0) {print ""; blank--}; print; out=1}
+        END {if (!done) {if (out) print ""; print inc}}' "$_f" > "$_f.multiace.tmp" || {
+        rm -f "$_f.multiace.tmp"; return 1; }
+    if [ "$_has" = 1 ] && cmp -s "$_f" "$_f.multiace.tmp"; then
+        rm -f "$_f.multiace.tmp"
+        PLACE_RESULT=kept
+        return 0
+    fi
+    cat "$_f.multiace.tmp" > "$_f" && rm -f "$_f.multiace.tmp" || return 1
+    if [ "$_has" = 1 ]; then PLACE_RESULT=moved; else PLACE_RESULT=added; fi
+    grep -q '^\[include extended/ace\.cfg\]' "$_f"
+}
 LOG_DIR="${HOME_DIR}/printer_data/logs"
 mkdir -p "$LOG_DIR" 2>/dev/null
 LOGFILE="${LOG_DIR}/multiace_install.log"
@@ -389,20 +441,16 @@ find "$EXTRAS_DIR/__pycache__" -name "filament_switch_sensor*" -delete 2>/dev/nu
 find "$KINEMATICS_DIR/__pycache__" -name "extruder*" -delete 2>/dev/null || true
 log "Python cache cleared"
 if [ -f "$PRINTER_CFG" ]; then
-    if ! grep -q "extended/ace.cfg" "$PRINTER_CFG"; then
-        if grep -q '^\[' "$PRINTER_CFG"; then
-            sed -i '0,/^\[/{s/^\[/[include extended\/ace.cfg]\n\n[/}' "$PRINTER_CFG"
-        else
-            sed -i '1i [include extended/ace.cfg]\n' "$PRINTER_CFG"
-        fi
-        if grep -q "extended/ace.cfg" "$PRINTER_CFG"; then
-            log "Added [include extended/ace.cfg] to printer.cfg"
-        else
-            echo -e '\n[include extended/ace.cfg]' >> "$PRINTER_CFG"
-            log "Added [include extended/ace.cfg] to end of printer.cfg"
-        fi
+    # The include goes at the end of the regular config, before Klipper's
+    # SAVE_CONFIG marker, never after it:
+    # Klipper reads the #*# block only when it ends the file, an include
+    # behind it loses every saved value (on the U1 the extruder PID).
+    # awk, not sed: BusyBox sed has no 0,/re/ address. An include that an
+    # older installer put behind the marker is moved in front of it.
+    if place_ace_include "$PRINTER_CFG"; then
+        log "[include extended/ace.cfg] placed in printer.cfg ($PLACE_RESULT)"
     else
-        log "printer.cfg already includes ace.cfg"
+        log "WARNING: could not place [include extended/ace.cfg] in printer.cfg"
     fi
 else
     log "WARNING: printer.cfg not found at $PRINTER_CFG"

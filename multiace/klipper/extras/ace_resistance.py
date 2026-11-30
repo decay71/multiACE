@@ -57,6 +57,16 @@ AIRLOG_AIR_MIN_VEL = 2.0
 AIRLOG_AIR_DIP = 4000.
 AIRLOG_REST_S = 180.
 AIRLOG_REST_MIN_S = 30.
+# A run of AIR windows is kept across head changes up to this absence.
+AIRLOG_AIR_KEEP_S = 3600.
+# Back-pressure drop (log only, being measured): AIRLOG_LOW_WINDOWS counted
+# windows in a row whose dip is below AIRLOG_LOW_FRAC of the head's median
+# dip over AIRLOG_LOW_BASE_S (at least AIRLOG_LOW_MIN_BASE windows). Catches
+# under-extrusion that keeps the swing (delta) high, e.g. a held spool.
+AIRLOG_LOW_FRAC = 0.55
+AIRLOG_LOW_WINDOWS = 2
+AIRLOG_LOW_BASE_S = 900.
+AIRLOG_LOW_MIN_BASE = 8
 # --- Resistance watch -------------------------------------------------------
 # The coil measures the binding lever = BACK-PRESSURE, so a load-time delta
 # far ABOVE a lane's own baseline is not "excellent flow" but the extruder
@@ -93,6 +103,19 @@ RESISTANCE_WARN_RATIO = 2.0
 RESISTANCE_BASELINE_ALPHA = 0.3
 RESISTANCE_PAUSE_STRIKES = 2
 RESISTANCE_STRIKE_CLEAR_READS = 5
+# The first reads of a measuring point only learn its baseline, also when
+# they lie above RESISTANCE_WARN_ABS: a machine whose healthy loads read
+# 17,000-37,000 (field report 2026-11-28, 1.94, multi) never learned one,
+# every load stayed a no-baseline suspect and each second swap on a head
+# paused. After RESISTANCE_SEED_READS reads the ratio rule decides.
+RESISTANCE_SEED_READS = 3
+# The seed reads must agree: a healthy lane reads steadily (rolling CV
+# 0.01-0.04), a chewing one jumps. Three reads whose largest is more than
+# RESISTANCE_SEED_SPREAD times the smallest are not taken; the lane keeps
+# no baseline, warns on reads above the floor but never strikes, and
+# tries again with each new read (the last three count). The retry-0
+# probe (noisy point) is wide by nature and is not held to this.
+RESISTANCE_SEED_SPREAD = 1.6
 
 
 class ResistanceMixin:
@@ -245,11 +268,38 @@ class ResistanceMixin:
                     'delta=%.0f (Air-Print Detection off - log only)'
                     % (head, delta))
                 return
+            ended = self._chew_spool_ended(head)
+            if ended is not None:
+                # The spool of this head has run out at the MMU: the
+                # extruder drags the rest of the strand through the tube
+                # with nothing pushing (HW 2026-11-30). Same pause, a text
+                # that points at the spool instead of a grinding nozzle.
+                self._airlog_pause(head, self._t(
+                    'msg.airlog_chew_spool_end', head=self._disp(head),
+                    ace=self._disp(ended[0]), slot=self._disp(ended[1])),
+                    'airlog-chew')
+                return
             self._airlog_pause(head, self._t(
                 'msg.airlog_chew_pause', head=self._disp(head),
                 delta=int(delta)), 'airlog-chew')
         except Exception:
             logging.exception('[multiACE] airlog chew eval failed')
+
+    def _chew_spool_ended(self, head):
+        """(ace, slot) when the slot feeding this head reads empty at the
+        MMU gate (the spool ran out, the rest of the strand is still in
+        the tube), else None."""
+        try:
+            src = (getattr(self, '_head_source', {}) or {}).get(head) or {}
+            ace, slot = src.get('ace_index'), src.get('slot')
+            if ace is None or slot is None:
+                return None
+            gates = (getattr(self, '_gate_status_per_ace', {}) or {}).get(ace)
+            if gates is None or gates[slot] != 0:
+                return None
+            return (int(ace), int(slot))
+        except Exception:
+            return None
 
     def _airlog_rest_dip(self, head, cmin, cmax, eventtime, fresh):
         """Track the head's rest level and return rest - cmin, or None
@@ -267,6 +317,41 @@ class ResistanceMixin:
             return None
         return max(c for _, c in hist) - cmin
 
+    def _airlog_low_eval(self, head, dip, eventtime, gone):
+        """Back-pressure drop, log only: the window's distance to the rest
+        level (dip) falls below AIRLOG_LOW_FRAC of the head's own median over
+        the last AIRLOG_LOW_BASE_S. Called for counted windows only (moving,
+        fast enough, no swap or pick-check). Low windows stay out of the
+        median."""
+        st = getattr(self, '_airlog_low', None)
+        if st is None:
+            st = self._airlog_low = {}
+        if dip is None:
+            return
+        rec = st.get(head)
+        if rec is None or gone:
+            rec = st[head] = {'base': [], 'run': 0}
+        base = [x for x in rec['base']
+                if eventtime - x[0] <= AIRLOG_LOW_BASE_S]
+        rec['base'] = base
+        if len(base) >= AIRLOG_LOW_MIN_BASE:
+            vals = sorted(x[1] for x in base)
+            med = vals[len(vals) // 2]
+            if dip < AIRLOG_LOW_FRAC * med:
+                rec['run'] += 1
+                logging.warning(
+                    '[multiACE] [airlog] LOW window head=%d dip=%.0f '
+                    'median=%.0f run=%d/%d'
+                    % (head, dip, med, rec['run'], AIRLOG_LOW_WINDOWS))
+                if rec['run'] == AIRLOG_LOW_WINDOWS:
+                    logging.warning(
+                        '[multiACE] [airlog] low back-pressure episode '
+                        'head=%d dip=%.0f median=%.0f (log only)'
+                        % (head, dip, med))
+                return
+        rec['run'] = 0
+        base.append((eventtime, dip))
+
     def _airlog_air_eval(self, head, delta, nmove, vel_mean, eventtime,
                          cmin=None, cmax=None):
         """AIR detector on a closed airlog window (AIRLOG_AIR_* const note).
@@ -280,15 +365,19 @@ class ResistanceMixin:
                 return
             prev = self._airlog_air_seen.get(head)
             self._airlog_air_seen[head] = eventtime
+            # Rest level and run survive a short absence: in a multicolour
+            # print a head is often active for only 2-3 windows per visit,
+            # which never reached AIRLOG_REST_MIN_S nor AIRLOG_AIR_WINDOWS.
+            gone = prev is None or eventtime - prev > AIRLOG_AIR_KEEP_S
             dip = self._airlog_rest_dip(
                 head, cmin, cmax, eventtime,
-                prev is None or eventtime - prev > 2.5 * AIRLOG_EMIT_S)
-            if (prev is None
-                    or eventtime - prev > 2.5 * AIRLOG_EMIT_S
+                prev is None or eventtime - prev > AIRLOG_REST_S)
+            if (gone
                     or self._swap_in_progress or self._pickcheck_active
                     or getattr(self, '_swap_phase', 'idle')
                     not in ('idle', 'done')):
-                # The head was away, or a swap / pick-check owns the nozzle.
+                # The head was away a long time, or a swap / pick-check owns
+                # the nozzle.
                 runs.pop(head, None)
                 if (self._swap_in_progress or self._pickcheck_active
                         or getattr(self, '_swap_phase', 'idle')
@@ -297,6 +386,7 @@ class ResistanceMixin:
             if (delta is None or nmove < AIRLOG_AIR_MIN_MOVING
                     or vel_mean < AIRLOG_AIR_MIN_VEL):
                 return
+            self._airlog_low_eval(head, dip, eventtime, gone)
             if delta >= AIRLOG_AIR_DELTA:
                 runs.pop(head, None)
                 return
@@ -395,9 +485,41 @@ class ResistanceMixin:
             ratio = (delta / baseline) if baseline else None
             abs_thr = (RESISTANCE_WARN_ABS_NOISY if noisy
                        else RESISTANCE_WARN_ABS)
+            seeds = getattr(self, '_coil_seed_n', None)
+            if seeds is None:
+                seeds = self._coil_seed_n = {}
+            vals = seeds.get(key)
+            if not isinstance(vals, list):
+                vals = seeds[key] = []
+            if baseline is None or len(vals) < RESISTANCE_SEED_READS:
+                # Seeding: learn only from three reads that agree.
+                vals.append(delta)
+                del vals[:-RESISTANCE_SEED_READS]
+                if len(vals) < RESISTANCE_SEED_READS:
+                    return ('ok', None, None)
+                lo, hi = min(vals), max(vals)
+                if noisy or (lo > 0 and hi / lo <= RESISTANCE_SEED_SPREAD):
+                    base = sum(vals) / len(vals)
+                    self._coil_baseline[key] = base
+                    logging.info(
+                        '[multiACE] [resistance] lane MMU %d/Slot %d: '
+                        'baseline %.0f learned from %s (%s%s)'
+                        % (self._raw(lane[0]), self._raw(lane[1]), base,
+                           '/'.join('%.0f' % v for v in vals), site,
+                           ' noisy pt' if noisy else ''))
+                    return ('ok', base, delta / base)
+                logging.warning(
+                    '[multiACE] [resistance] lane MMU %d/Slot %d: reads %s '
+                    'disagree (x%.1f) - no baseline yet, warn only (%s)'
+                    % (self._raw(lane[0]), self._raw(lane[1]),
+                       '/'.join('%.0f' % v for v in vals), hi / lo, site))
+                if delta >= abs_thr:
+                    self.log_always(self._t('msg.resistance_unsettled',
+                        ace=self._disp(lane[0]), slot=self._disp(lane[1]),
+                        head=self._disp(head), delta=int(delta)))
+                return ('ok', None, None)
             suspect = (delta >= abs_thr
-                       and (baseline is None
-                            or delta >= RESISTANCE_WARN_RATIO * baseline))
+                       and delta >= RESISTANCE_WARN_RATIO * baseline)
             if not suspect:
                 # Learn only from unsuspicious reads - a chew ramp must not
                 # drag its own baseline up until it reads "normal".

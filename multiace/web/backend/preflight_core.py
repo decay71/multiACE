@@ -126,6 +126,12 @@ class PreflightRejected(ValueError):
 # meta extraction                                                             #
 # --------------------------------------------------------------------------- #
 
+def _subtype_kw(meta):
+    """filament_subtypes for the matcher when the file named any."""
+    subs = (meta or {}).get("subtypes") or {}
+    return {"filament_subtypes": subs} if any(subs.values()) else {}
+
+
 def parse_meta(pp, line_iter, with_header=False):
     """One streaming pass over the gcode lines → everything the report/rewrite
     need from the file metadata. Works on any iterable of lines, so the backend
@@ -151,7 +157,10 @@ def parse_meta(pp, line_iter, with_header=False):
     used: set = set()
     thumbs: list = []      # finished (mime, w, h, [b64 lines])
     thumb = None           # the block being read, same shape
+    settings_id = ""       # the slicer's filament profile names, anywhere
     for i, line in enumerate(line_iter):
+        if line.startswith("; filament_settings_id"):
+            settings_id = line
         if i < 300:
             head_lines.append(line)
         else:
@@ -211,7 +220,32 @@ def parse_meta(pp, line_iter, with_header=False):
         # separately from the backend): degrade to
         # today's behaviour rather than 500 - no banner, no gate.
         pass
+    subtypes, sub_labels = {}, {}
+    if hasattr(pp, 'parse_filament_subtypes'):
+        src = settings_id or meta_buf
+        subtypes = {t: v for t, v in
+                    pp.parse_filament_subtypes(src, slicer_types).items()
+                    if not used or t in used}
+        if hasattr(pp, 'parse_filament_profiles'):
+            for t, n in enumerate(pp.parse_filament_profiles(src)):
+                if not used or t in used:
+                    sub_labels[t] = pp.profile_subtype_label(
+                        n, slicer_types.get(t))
+    # grams per filament from the slicer footer ('; filament used [g] =')
+    grams = {}
+    m = _FILAMENT_USED_G_RE.search(meta_buf)
+    if m:
+        for i, v in enumerate(m.group(1).split(',')):
+            try:
+                g = float(v.strip())
+            except ValueError:
+                continue
+            if g > 0:
+                grams[i] = round(g, 1)
     meta = {
+        'grams': grams,
+        'subtypes': subtypes,
+        'sub_labels': sub_labels,
         'slicer':  slicer_name,
         'forca':   bool(slicer_name) and pp.is_forca_slicer(slicer_name)
                    if hasattr(pp, 'is_forca_slicer') else False,
@@ -909,6 +943,13 @@ def multi_assignment_shape(head_ctx) -> bool:
             or multi_bg_possible(head_ctx))
 
 
+def bg_initial_load(head_ctx) -> bool:
+    """[ace_bg_swap] initial_load of the printer (background load at print
+    start). Missing (older engine) = on, the behaviour before the switch."""
+    v = (head_ctx or {}).get("bg_initial_load")
+    return True if v is None else bool(v)
+
+
 def multi_bg_units(head_ctx):
     """Multi mode: the connected MMUs a background swap may move, i.e. the
     lane-concurrent ones (one unit feeds several heads there, so a bg op
@@ -1070,6 +1111,7 @@ def head_mode_targets(pp, feeders: list, ace_slots: list,
             "head": h,
             "ace": s["ace"], "slot": s["slot"],
             "material": s["material"], "color": (s["color"] or "").lower(),
+            "subtype": s.get("subtype") or "",
             "name": pp.approx_color_name(s["color"]) or ""})
     return targets
 
@@ -1306,13 +1348,16 @@ def _bg_context(pp, head_ctx, plan_proxy, events):
     return event_times, bg_heads, bg_available
 
 
-def _bg_stamp_kw(bg_stamps, bg_units):
+def _bg_stamp_kw(bg_stamps, bg_units, cut_heads=None):
     """Rewriter kwargs for the bg stamps: bg_units only when there is a
-    limit (multi), so a post-processor without the param still runs the
-    head-mode rewrite unchanged."""
+    limit (multi), cut_heads only when a head has a cutter, so a
+    post-processor without the params still runs the head-mode rewrite
+    unchanged."""
     kw = {"bg_stamps": bool(bg_stamps)}
     if bg_units is not None:
         kw["bg_units"] = sorted(bg_units)
+    if cut_heads:
+        kw["cut_heads"] = sorted(int(h) for h in cut_heads)
     return kw
 
 
@@ -1355,8 +1400,160 @@ def _mat(value) -> str:
     return (value or "").strip().lower()
 
 
+LOCK_NEAR = 60.0          # a colour this close is the locked spool's own
+
+
+def locked_slots(head_ctx, live_slots):
+    """The slots a plan must leave as they are: eject-locked slots, when
+    head_ctx keep_locked is on (default). Each as its live slot (identity),
+    or a bare {ace, slot} when it has no declared spool."""
+    hc = head_ctx or {}
+    if not hc.get("keep_locked", True):
+        return []
+    by = {}
+    for sl in live_slots or []:
+        try:
+            by["%d_%d" % (int(sl["ace"]), int(sl["slot"]))] = sl
+        except (KeyError, TypeError, ValueError):
+            continue
+    out = []
+    for k in sorted({str(x) for x in hc.get("eject_lock") or []}):
+        try:
+            a, sl = (int(x) for x in k.split("_"))
+        except ValueError:
+            continue
+        out.append(by.get(k) or {"ace": a, "slot": sl, "material": "",
+                                 "color": ""})
+    return out
+
+
+def lock_fits(sl, t, slicer_colors, slicer_types):
+    """True when slicer colour t is what the locked slot holds. After
+    pick_lock_colours a locked slot serves exactly its one picked colour."""
+    if "_t" in sl:
+        return sl["_t"] == t
+    a, b = _rgb((slicer_colors or {}).get(t)), _rgb(sl.get("color"))
+    if not a or not b:
+        return False
+    m = _mat((slicer_types or {}).get(t))
+    if m and _mat(sl.get("material")) != m:
+        return False
+    return sum((x - y) ** 2 for x, y in zip(a, b)) ** 0.5 <= LOCK_NEAR
+
+
+def pick_lock_colours(pp, locked, colours, slicer_colors, slicer_types,
+                      slicer_subtypes=None):
+    """Each locked spool serves ONE colour: of the colours that fit it, the
+    one of the same sub-type first, then the closest colour, then the lowest
+    T. Two white colours (one of them support) must not both be tied to a
+    locked white support spool. Returns the slots with "_t" set (None when
+    no colour of this print is its own)."""
+    sub = getattr(pp, "subtype_key", None)
+    t_sub = ({t: sub(v) for t, v in (slicer_subtypes or {}).items()}
+             if sub else {})
+    taken, out = set(), []
+    for sl in locked or []:
+        s_sub = sub(sl.get("subtype")) if sub else ""
+        best = None
+        for t in sorted(colours):
+            if t in taken or not lock_fits(sl, t, slicer_colors,
+                                           slicer_types):
+                continue
+            a, b = t_sub.get(t, ""), s_sub
+            score = 2 if a and b and a == b else (0 if a and b else 1)
+            ca = _rgb((slicer_colors or {}).get(t))
+            cb = _rgb(sl.get("color"))
+            dist = sum((x - y) ** 2 for x, y in zip(ca, cb))
+            key = (-score, dist, t)
+            if best is None or key < best[0]:
+                best = (key, t)
+        t = best[1] if best else None
+        if t is not None:
+            taken.add(t)
+        out.append(dict(sl, _t=t))
+    return out
+
+
+def _lock_heads(pp, locked, colours, slicer_colors, slicer_types, topology):
+    """(lock_of_t {t: set(heads)}, unused {head: count}): the heads a colour
+    must print on because its spool is locked there, and per head the
+    locked slots no colour of this print can use (they hold a slot)."""
+    slot_head = _slot_head_fn(pp, topology)
+    lock_of_t, unused = {}, {}
+    for sl in locked or []:
+        try:
+            h = slot_head(int(sl["ace"]), int(sl["slot"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if h is None:
+            continue
+        mine = [t for t in colours
+                if lock_fits(sl, t, slicer_colors, slicer_types)]
+        for t in mine:
+            lock_of_t.setdefault(t, set()).add(h)
+        if not mine:
+            unused[h] = unused.get(h, 0) + 1
+    return lock_of_t, unused
+
+
+def respect_locks(pp, assignment, locked, slicer_colors, slicer_types,
+                  topology, ace_num_of_head, num_slots):
+    """Scope 'all': put each colour whose spool is locked onto that slot
+    and keep every other colour off locked slots. None when a head runs
+    out of free slots."""
+    if not locked or not assignment:
+        return assignment
+    slot_head = _slot_head_fn(pp, topology)
+    multi = type(topology).__name__ == "MultiTopology"
+    lock_by_head = {}
+    for sl in locked:
+        try:
+            h = slot_head(int(sl["ace"]), int(sl["slot"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if h is not None:
+            lock_by_head.setdefault(h, []).append(sl)
+    out = dict(assignment)
+    per_head = {}
+    for t, e in assignment.items():
+        if (e or {}).get("kind") == "ace":
+            per_head.setdefault(e["head"], []).append(t)
+    for h, cols in per_head.items():
+        locks = lock_by_head.get(h) or []
+        if not locks:
+            continue
+        if multi:
+            spots = [(a, h) for a in range(int(num_slots))]
+        else:
+            a0 = int((ace_num_of_head or {}).get(h, h))
+            spots = [(a0, sl) for sl in range(int(num_slots))]
+        lockset = {(int(x["ace"]), int(x["slot"])) for x in locks}
+        place, left = {}, []
+        for t in sorted(cols, key=lambda c: (out[c].get("ace"),
+                                             out[c].get("slot"))):
+            hit = next((x for x in locks
+                        if (int(x["ace"]), int(x["slot"])) not in
+                        place.values()
+                        and lock_fits(x, t, slicer_colors, slicer_types)),
+                       None)
+            if hit is not None:
+                place[t] = (int(hit["ace"]), int(hit["slot"]))
+            else:
+                left.append(t)
+        free = [p for p in spots if p not in lockset
+                and p not in place.values()]
+        if len(left) > len(free):
+            return None
+        for t, p in zip(left, free):
+            place[t] = p
+        for t, (a, sl) in place.items():
+            out[t] = dict(out[t], ace=a, slot=sl)
+    return out
+
+
 def reorder_inputs(pp, colours, slicer_types, feeders, ace_heads,
-                   ace_head_of_ace, live_slots, nozzle_groups=None):
+                   ace_head_of_ace, live_slots, nozzle_groups=None,
+                   locked=None, slicer_colors=None):
     """(allowed, capacity, accept) for compute_head_mode_optimize so a
     proposal only uses the loaded spools: a colour may go to an MMU head
     that has a loaded slot of its material, or to a hand-fed/feeder head
@@ -1364,10 +1561,19 @@ def reorder_inputs(pp, colours, slicer_types, feeders, ace_heads,
     material by material."""
     slot_head = _slot_head_fn(pp, ace_head_of_ace)
     mats = {int(h): [] for h in ace_heads}
+    lockset = {(int(x["ace"]), int(x["slot"])) for x in locked or []}
+    lock_of_t, _unused = _lock_heads(pp, locked, colours, slicer_colors,
+                                     slicer_types, ace_head_of_ace)
     for sl in live_slots or []:
         try:
             h = slot_head(int(sl["ace"]), int(sl["slot"]))
+            key = (int(sl["ace"]), int(sl["slot"]))
         except (KeyError, TypeError, ValueError):
+            continue
+        # a locked spool no colour of this print matches holds its slot
+        if key in lockset and not any(
+                lock_fits(sl, t, slicer_colors, slicer_types)
+                for t in colours):
             continue
         if h in mats:
             mats[h].append(_mat(sl.get("material")))
@@ -1385,6 +1591,10 @@ def reorder_inputs(pp, colours, slicer_types, feeders, ace_heads,
                   if fm and (not m or fm == m)}
         if nozzle_groups and t in nozzle_groups:
             heads &= set(nozzle_groups[t])
+        if t in lock_of_t:
+            # its spool is locked: only that head (or a feeder that holds
+            # the same material - a different spool, nothing moves)
+            heads &= lock_of_t[t] | set(feeder_mat)
         allowed[t] = heads
     capacity = {h: len(ms) for h, ms in mats.items()}
 
@@ -1409,13 +1619,23 @@ def reorder_inputs(pp, colours, slicer_types, feeders, ace_heads,
     return allowed, capacity, accept
 
 
+SUBTYPE_MISMATCH_COST = 3 * 255 ** 2   # a known different sub-type comes last
+
+
 def fit_to_loaded(pp, assignment, slicer_colors, slicer_types, live_slots,
-                  ace_head_of_ace):
+                  ace_head_of_ace, slicer_subtypes=None, locked=None):
     """Give every MMU colour of a proposal a loaded slot of its head:
-    material-strict, closest colour first. None when the loaded spools
-    cannot carry it."""
+    material-strict, closest colour first, a slot of a known different
+    sub-type (support, matte, ...) only as a last resort. None when the
+    loaded spools cannot carry it."""
+    sub_key = getattr(pp, "subtype_key", None)
+    t_sub = ({t: sub_key(v) for t, v in (slicer_subtypes or {}).items()}
+             if sub_key else {})
+    if not any(t_sub.values()):
+        sub_key = None                 # the file names no sub-type: as before
     from itertools import permutations
     slot_head = _slot_head_fn(pp, ace_head_of_ace)
+    lockset = {(int(x["ace"]), int(x["slot"])) for x in locked or []}
     by_head = {}
     for sl in live_slots or []:
         try:
@@ -1439,9 +1659,28 @@ def fit_to_loaded(pp, assignment, slicer_colors, slicer_types, live_slots,
                 if m and _mat(sl.get("material")) != m:
                     cost = None
                     break
+                if lockset:
+                    here = (int(sl["ace"]), int(sl["slot"])) in lockset
+                    fits = here and lock_fits(sl, c, slicer_colors,
+                                              slicer_types)
+                    mine = any(lock_fits(x, c, slicer_colors, slicer_types)
+                               and slot_head(int(x["ace"]),
+                                             int(x["slot"])) == h
+                               for x in locked)
+                    # a locked spool serves only its own colour, and that
+                    # colour takes its locked spool, not another one
+                    if (here and not fits) or (mine and not fits):
+                        cost = None
+                        break
                 a, b = _rgb((slicer_colors or {}).get(c)), _rgb(sl.get("color"))
                 cost += (sum((x - y) ** 2 for x, y in zip(a, b))
                          if a and b else 3 * 255 ** 2)
+                ts = t_sub.get(c) if sub_key else ""
+                ss = sub_key(sl.get("subtype")) if sub_key else ""
+                if ts and ss:
+                    cost += 0 if ts == ss else SUBTYPE_MISMATCH_COST
+                elif ts or ss:
+                    cost += 1          # one side unknown: the exact pair wins
             if cost is not None and (best is None or cost < best[0]):
                 best = (cost, perm)
         if best is None:
@@ -1463,12 +1702,18 @@ def proposal_assignment(pp, events, feeder_heads, ace_heads, ace_num_of_head,
                         bg_heads=None, flush_matrix=None, objective="time",
                         topology=None, scope="all", feeders=None,
                         live_slots=None, slicer_colors=None,
-                        slicer_types=None, nozzle_groups=None):
+                        slicer_types=None, nozzle_groups=None,
+                        slicer_subtypes=None, locked=None):
     """The optimize / layer / colour plan as (assignment, swaps, reason).
+    locked: slots whose spool stays put (locked_slots).
     scope 'all': the free load proposal. scope 'reorder': the same search
     limited to the loaded spools, every colour on a real loaded slot.
     Preview and print both call this, so they agree."""
     args = (events, feeder_heads, ace_heads, ace_num_of_head, num_slots)
+    if locked:
+        locked = pick_lock_colours(
+            pp, locked, set(slicer_colors or {}) | set(events or []),
+            slicer_colors, slicer_types, slicer_subtypes)
     kw = dict(layer_color_sets=layer_sets, event_times=event_times,
               bg_heads=bg_heads, flush_matrix=flush_matrix,
               objective=objective, topology=topology)
@@ -1476,7 +1721,7 @@ def proposal_assignment(pp, events, feeder_heads, ace_heads, ace_num_of_head,
         colours = set(slicer_colors or {}) | set(events or [])
         allowed, capacity, accept = reorder_inputs(
             pp, colours, slicer_types, feeders, ace_heads, topology,
-            live_slots, nozzle_groups)
+            live_slots, nozzle_groups, locked, slicer_colors)
         try:
             assignment, _swaps = pp.compute_head_mode_optimize(
                 *args, allowed=allowed, capacity=capacity, accept=accept,
@@ -1485,18 +1730,42 @@ def proposal_assignment(pp, events, feeder_heads, ace_heads, ace_num_of_head,
             return None, None, "post-processor outdated"
         if assignment is not None:
             assignment = fit_to_loaded(pp, assignment, slicer_colors,
-                                       slicer_types, live_slots, topology)
+                                       slicer_types, live_slots, topology,
+                                       slicer_subtypes, locked)
         if assignment is None:
             return None, None, (
                 "no layer-feasible loadout on the loaded spools"
                 if layer_sets else NO_FIT_REASON)
         return assignment, pp.head_mode_swap_count(events, assignment), ""
+    if locked:
+        # locked spools stay: a head holds fewer free slots, a colour whose
+        # spool is locked prints on that head
+        colours = set(slicer_colors or {}) | set(events or [])
+        lock_of_t, unused = _lock_heads(pp, locked, colours, slicer_colors,
+                                        slicer_types, topology)
+        kw["capacity"] = {h: max(0, int(num_slots) - unused.get(h, 0))
+                          for h in ace_heads}
+        if lock_of_t:
+            heads = set(ace_heads) | set(feeder_heads)
+            kw["allowed"] = {t: (lock_of_t[t] | set(feeder_heads))
+                             if t in lock_of_t else set(heads)
+                             for t in colours}
+            if nozzle_groups:
+                for t in kw["allowed"]:
+                    if t in nozzle_groups:
+                        kw["allowed"][t] &= set(nozzle_groups[t])
     try:
         assignment, swaps = pp.compute_head_mode_optimize(*args, **kw)
     except TypeError:
         # older post-processor without the newer kwargs
         assignment, swaps = pp.compute_head_mode_optimize(
             *args, layer_color_sets=layer_sets)
+    if assignment is not None and locked:
+        assignment = respect_locks(pp, assignment, locked, slicer_colors,
+                                   slicer_types, topology, ace_num_of_head,
+                                   num_slots)
+        if assignment is not None:
+            swaps = pp.head_mode_swap_count(events, assignment)
     if assignment is None:
         return None, None, ("no layer-feasible loadout" if layer_sets
                             else "too many colours for the loadout")
@@ -1559,7 +1828,8 @@ def _head_proposal_plan(pp, events, slicer_colors, feeder_heads, ace_heads,
                         head_ctx=None, ace_head_of_ace=None,
                         nozzle_groups=None, estimate_ctx=None,
                         scope="all", feeders=None, live_slots=None,
-                        slicer_types=None) -> dict:
+                        slicer_types=None, slicer_subtypes=None,
+                        locked=None) -> dict:
     """A head-mode PROPOSED-loadout plan (optimize / layer-Belady): the
     swap-minimal FREE assignment that ignores the current physical load. The
     user arranges spools to match before printing → read-only table. With
@@ -1573,7 +1843,8 @@ def _head_proposal_plan(pp, events, slicer_colors, feeder_heads, ace_heads,
             flush_matrix=flush_matrix, objective=objective,
             topology=ace_head_of_ace, scope=scope, feeders=feeders,
             live_slots=live_slots, slicer_colors=slicer_colors,
-            slicer_types=slicer_types, nozzle_groups=nozzle_groups)
+            slicer_types=slicer_types, nozzle_groups=nozzle_groups,
+            slicer_subtypes=slicer_subtypes, locked=locked)
     except Exception:
         assignment, swaps = None, None
         reason = ("no layer-feasible loadout" if layer_sets
@@ -1692,7 +1963,8 @@ def head_mode_preview(pp, token, safe_name, upload_size, slicer_colors,
     nz_groups, nz_mixed = nozzle_context(pp, meta, head_ctx)
     layout = pp.compute_head_mode_layout(
         slicer_colors, slicer_types, feeders, ace_slots, ace_head_of_ace,
-        fuzzy_max_distance=fuzzy, nozzle_groups=nz_groups)
+        fuzzy_max_distance=fuzzy, nozzle_groups=nz_groups,
+        **_subtype_kw(meta))
     assignment = layout["assignment"]
     loadout_mapping = []
     for t in sorted(slicer_colors.keys()):
@@ -1724,7 +1996,9 @@ def head_mode_preview(pp, token, safe_name, upload_size, slicer_colors,
     # Colour objective context: flush_matrix (None -> no "color" plan, old
     # preview shape).
     _cp = dict(head_ctx=head_ctx, ace_head_of_ace=ace_head_of_ace,
-               nozzle_groups=nz_groups, estimate_ctx=estimate_ctx)
+               nozzle_groups=nz_groups, estimate_ctx=estimate_ctx,
+               locked=locked_slots(head_ctx, ace_slots),
+               slicer_types=slicer_types)
     plans["optimize"] = _head_proposal_plan(
         pp, events, slicer_colors, feeder_heads, ace_heads, ace_num_of_head,
         num_slots, None, event_times=event_times, bg_heads=bg_heads,
@@ -1746,7 +2020,7 @@ def head_mode_preview(pp, token, safe_name, upload_size, slicer_colors,
     # The same three plans limited to the loaded spools (scope 'reorder'):
     # printable as they lie, no spool has to be moved or added.
     _rp = dict(_cp, scope="reorder", feeders=feeders, live_slots=ace_slots,
-               slicer_types=slicer_types)
+               slicer_subtypes=(meta or {}).get("subtypes"))
     plans_reorder = {
         "optimize": _head_proposal_plan(
             pp, events, slicer_colors, feeder_heads, ace_heads,
@@ -1815,7 +2089,13 @@ def head_mode_preview(pp, token, safe_name, upload_size, slicer_colors,
         "slicer_colors": [
             {"t": t, "hex": (slicer_colors[t] or "").lower(),
              "name": pp.approx_color_name(slicer_colors[t]) or "",
-             "material": slicer_types.get(t, "") or ""}
+             "material": slicer_types.get(t, "") or "",
+             # sub-type from the slicer profile (support, matte, ...):
+             # label for display, key for the comparison with a slot
+             "subtype": ((meta or {}).get("sub_labels") or {}).get(t, ""),
+             "subkey": ((meta or {}).get("subtypes") or {}).get(t, ""),
+             # grams this colour needs (slicer footer), None when unknown
+             "need_g": ((meta or {}).get("grams") or {}).get(t)}
             for t in sorted(slicer_colors.keys())],
         "targets": targets,
         "events": events,
@@ -1915,12 +2195,19 @@ def build_report(pp, *, slicer_colors, slicer_types, num_aces, plan_proxy,
         "slicer_colors": [
             {"t": t, "hex": (slicer_colors[t] or "").lower(),
              "name": pp.approx_color_name(slicer_colors[t]) or "",
-             "material": slicer_types.get(t, "") or ""}
+             "material": slicer_types.get(t, "") or "",
+             # sub-type from the slicer profile (support, matte, ...):
+             # label for display, key for the comparison with a slot
+             "subtype": ((meta or {}).get("sub_labels") or {}).get(t, ""),
+             "subkey": ((meta or {}).get("subtypes") or {}).get(t, ""),
+             # grams this colour needs (slicer footer), None when unknown
+             "need_g": ((meta or {}).get("grams") or {}).get(t)}
             for t in sorted(slicer_colors.keys())
         ],
         "live_slots": [
             {"ace": s["ace"], "slot": s["slot"],
              "material": s["material"], "color": s["color"],
+             "subtype": s.get("subtype") or "",
              "name": pp.approx_color_name(s["color"]) or ""}
             for s in sorted(live_slots, key=lambda x: (x["ace"], x["slot"]))
         ],
@@ -1942,6 +2229,7 @@ def build_report(pp, *, slicer_colors, slicer_types, num_aces, plan_proxy,
             strict_color=False,
             fuzzy_max_distance=fuzzy,
             nozzle_groups=nz_groups,
+            **_subtype_kw(meta),
         )
         mapping = mapping_from_info(info)
         proxy_remapped = pp.apply_remap(plan_proxy, remap) if remap else plan_proxy
@@ -2131,7 +2419,9 @@ def rewrite_pipeline(pp, *, src_path, tmp_a, tmp_b, slicer_colors, slicer_types,
                 topology=ace_head_of_ace, scope=head_scope, feeders=feeders,
                 live_slots=live_slots, slicer_colors=slicer_colors,
                 slicer_types=slicer_types,
-                nozzle_groups=nozzle_context(pp, meta, head_ctx)[0])
+                nozzle_groups=nozzle_context(pp, meta, head_ctx)[0],
+                slicer_subtypes=(meta or {}).get("subtypes"),
+                locked=locked_slots(head_ctx, live_slots))
             if assignment is None:
                 raise RuntimeError(
                     "no feasible head-mode loadout for %s plan (%s)"
@@ -2142,7 +2432,8 @@ def rewrite_pipeline(pp, *, src_path, tmp_a, tmp_b, slicer_colors, slicer_types,
             layout = pp.compute_head_mode_layout(
                 slicer_colors, slicer_types, feeders, live_slots,
                 ace_head_of_ace, fuzzy_max_distance=fuzzy,
-                nozzle_groups=nozzle_context(pp, meta, head_ctx)[0])
+                nozzle_groups=nozzle_context(pp, meta, head_ctx)[0],
+                **_subtype_kw(meta))
             assignment = layout["assignment"]
 
         # Colour copies (Multifilament-Optimierung). Proposed plans: the
@@ -2201,7 +2492,8 @@ def rewrite_pipeline(pp, *, src_path, tmp_a, tmp_b, slicer_colors, slicer_types,
                         str(src_path), str(tmp_a), assignment, None,
                         stage_cb(10.0, 60.0), pickup_cleaning=_pc,
                         copies=copies, bg_heads=hm_bg_heads,
-                        **_bg_stamp_kw(hm_bg_stamps, hm_bg_units))
+                        **_bg_stamp_kw(hm_bg_stamps, hm_bg_units,
+                                       (head_ctx or {}).get("cut_heads")))
                 except TypeError:
                     # Older post-processor: plan without the bg tie-break.
                     pp.rewrite_head_mode_to_file(
@@ -2213,7 +2505,8 @@ def rewrite_pipeline(pp, *, src_path, tmp_a, tmp_b, slicer_colors, slicer_types,
                     pp.rewrite_head_mode_to_file(
                         str(src_path), str(tmp_a), assignment, None,
                         stage_cb(10.0, 60.0), pickup_cleaning=_pc,
-                        **_bg_stamp_kw(hm_bg_stamps, hm_bg_units))
+                        **_bg_stamp_kw(hm_bg_stamps, hm_bg_units,
+                                       (head_ctx or {}).get("cut_heads")))
                 except TypeError:
                     pp.rewrite_head_mode_to_file(
                         str(src_path), str(tmp_a), assignment, None,
@@ -2230,7 +2523,8 @@ def rewrite_pipeline(pp, *, src_path, tmp_a, tmp_b, slicer_colors, slicer_types,
         try:
             pp.inject_auto_load_to_file(
                 str(cur), str(nxt), stage_cb(70.0, 12.0), set(ace_heads),
-                bg_heads=set(hm_bg_heads))
+                bg_heads=set(hm_bg_heads), bg_units=hm_bg_units,
+                bg_initial=bg_initial_load(head_ctx))
         except TypeError:
             # Older post-processor without the bg_heads param (bg initial-load
             # not available on this build) - soft-degrade to the inline block.
@@ -2259,6 +2553,7 @@ def rewrite_pipeline(pp, *, src_path, tmp_a, tmp_b, slicer_colors, slicer_types,
                 strict_color=False,
                 fuzzy_max_distance=fuzzy,
                 nozzle_groups=nozzle_context(pp, meta, head_ctx)[0],
+                **_subtype_kw(meta),
             )
     else:
         set_stage(mode, 1.0)
@@ -2417,6 +2712,77 @@ def flow_cal_block(lines) -> tuple:
     block.append("T%d\n" % initial)
     block.append("; multiACE preflight: flow calibration end\n")
     return end_idx + 1, block
+
+EJECT_BLOCK_HEAD = "; multiACE eject after the print\n"
+UNLOAD_BLOCK_HEAD = "; multiACE unload the heads after the print\n"
+_EXEC_END_RE = re.compile(r"^\s*;\s*EXECUTABLE_BLOCK_END\b", re.IGNORECASE)
+
+
+def eject_slots(raw) -> list:
+    """The (ace, slot) pairs a print request asks to eject after the print,
+    deduplicated in order. Accepts [[a, s], ...] or ["a_s", ...]; anything
+    else is dropped."""
+    out = []
+    for item in raw or []:
+        try:
+            if isinstance(item, str):
+                a, sl = item.split("_")
+            else:
+                a, sl = item
+            a, sl = int(a), int(sl)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= a <= 7 and 0 <= sl <= 3 and (a, sl) not in out:
+            out.append((a, sl))
+    return out
+
+
+def eject_wants_unload(raw) -> bool:
+    """True when the print request asks to unload the heads after the print
+    (the after-print choice 'unload', sent as ["unload"] in the eject list)
+    instead of ejecting spools."""
+    return any(isinstance(x, str) and x.strip().lower() == "unload"
+               for x in (raw or []))
+
+
+def eject_wants_all(raw) -> bool:
+    """True when the print request asks to eject every spool after the
+    print (["all"]): one ACE_EJECT_ALL, which skips slots locked against
+    eject and ejects the lanes of an ace2k at the same time."""
+    return any(isinstance(x, str) and x.strip().lower() == "all"
+               for x in (raw or []))
+
+
+def append_eject(in_path: str, out_path: str, slots,
+                 unload: bool = False, eject_all: bool = False) -> None:
+    """Stream-copy in_path to out_path with the after-print block after the
+    end of the print: before the slicer's EXECUTABLE_BLOCK_END marker when
+    the file has one, else at the very end. unload: one
+    ACE_UNLOAD_ALL_HEADS (the spools stay in the MMUs). Otherwise one
+    ACE_EJECT per slot, each unloading the head the slot feeds and winding
+    the spool out of its MMU."""
+    if unload:
+        block = [UNLOAD_BLOCK_HEAD, "ACE_UNLOAD_ALL_HEADS\n"]
+    elif eject_all:
+        block = [EJECT_BLOCK_HEAD, "ACE_EJECT_ALL\n"]
+    else:
+        block = [EJECT_BLOCK_HEAD] + ["ACE_EJECT ACE=%d SLOT=%d\n" % (a, sl)
+                                      for a, sl in slots]
+    done = False
+    last = "\n"
+    with open(in_path, "r", encoding="utf-8", errors="replace") as src, \
+            open(out_path, "w", encoding="utf-8", errors="replace") as out:
+        for line in src:
+            if not done and _EXEC_END_RE.match(line):
+                out.writelines(block)
+                done = True
+            out.write(line)
+            last = line
+        if not done:
+            if not last.endswith("\n"):
+                out.write("\n")
+            out.writelines(block)
+
 
 def prepend_print_prefs(in_path: str, out_path: str,
                          bed_mesh: bool = False, camera: bool = False,

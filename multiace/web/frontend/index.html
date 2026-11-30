@@ -201,6 +201,11 @@
                     :disabled="isPrinting || panelSlotHead(panelAce.idx, slot.idx) === null"
                     :title="isPrinting ? t('ui.dashboard.blocked_printing') : ''">{{
                 t('ui.dashboard.unload') }}</button>
+            <button class="panel-btn warn ej-btn"
+                    :class="{locked: ejectLocked(panelAce.idx, slot.idx)}"
+                    @click="ejectSlot(panelAce.idx, slot.idx)"
+                    :disabled="isPrinting || slotIsEmpty(panelAce.idx, slot.idx)"
+                    :title="ejectLocked(panelAce.idx, slot.idx) ? t('ui.dashboard.eject_locked_hint') : t('ui.dashboard.eject_hint')" :aria-label="t('ui.dashboard.eject')"><span class="ej-sym">&#x23CF;&#xFE0E;</span></button>
           </div>
         </div>
       </div>
@@ -209,6 +214,8 @@
                 :disabled="isPrinting">{{ t('ui.dashboard.load_all') }}</button>
         <button class="warn" @click="unloadAll()"
                 :disabled="isPrinting">{{ t('ui.dashboard.unload_all') }}</button>
+        <button class="warn" @click="ejectAll(panelAce.idx)"
+                :disabled="isPrinting" :title="t('ui.dashboard.eject_all_mmu_hint', {ace: dispIdx(panelAce.idx)})">&#x23CF;&#xFE0E; {{ t('ui.dashboard.eject_all') }}</button>
       </div>
       <!-- Spool loadouts: the same select + apply/save/delete as the
            dashboard, minus the preview block - no room for it, and the
@@ -353,7 +360,7 @@
     <template v-if="restartNotice">{{ restartNotice }}</template>
     <template v-else>
       {{ printerRebootNeeded ? t('ui.config.update_done_reboot') : t('ui.common.please_restart') }}
-      <button v-if="restartOffered" class="restart-now" @click="restartNow('printer')">{{ t('ui.restart.printer_btn') }}</button>
+      <button v-if="restartOffered && canRebootPrinter" class="restart-now" @click="restartNow('printer')">{{ t('ui.restart.printer_btn') }}</button><span v-else-if="restartOffered" class="restart-manual">{{ t('ui.restart.printer_manual') }}</span>
     </template>
   </div>
   <div v-if="state.preflight_inbox?.pending && !panelMode" class="inbox-banner">
@@ -497,13 +504,21 @@
                   <em v-else-if="slot.uid" class="src-badge src-uid"
                       :title="slot.uid">{{ t('ui.common.source_uid') }}</em>
                 </button>
-                <button class="slot-load-btn"
-                        :class="{reload: needsReload(ace.idx, slot.idx)}"
-                        @click.stop="loadSlot(ace.idx, slot.idx)"
-                        :disabled="isPrinting || slotIsEmpty(ace.idx, slot.idx) || slotHeadHasNoAce(slot.idx) || (state.mode === 'head' ? (slotLoadedInHead(ace.idx, slot.idx) && !needsReload(ace.idx, slot.idx)) : (!needsReload(ace.idx, slot.idx) && isToolheadOccupied(ace.idx, slot.idx)))"
-                        :title="isPrinting ? t('ui.dashboard.blocked_printing') : (slotIsEmpty(ace.idx, slot.idx) ? t('ui.dashboard.slot_empty_hint', {ace: dispIdx(ace.idx), slot: dispIdx(slot.idx)}) : slotHeadHasNoAce(slot.idx) ? t('ui.dashboard.slot_head_no_ace', {head: dispIdx(slot.idx)}) : (needsReload(ace.idx, slot.idx) ? t('ui.dashboard.reload_hint') : t('ui.dashboard.load')))">
-                  {{ needsReload(ace.idx, slot.idx) ? t('ui.dashboard.reload') : t('ui.dashboard.load') }}
-                </button>
+                <div class="slot-btns">
+                  <button class="slot-load-btn"
+                          :class="{reload: needsReload(ace.idx, slot.idx)}"
+                          @click.stop="loadSlot(ace.idx, slot.idx)"
+                          :disabled="isPrinting || slotIsEmpty(ace.idx, slot.idx) || slotHeadHasNoAce(slot.idx) || (state.mode === 'head' ? (slotLoadedInHead(ace.idx, slot.idx) && !needsReload(ace.idx, slot.idx)) : (!needsReload(ace.idx, slot.idx) && isToolheadOccupied(ace.idx, slot.idx)))"
+                          :title="isPrinting ? t('ui.dashboard.blocked_printing') : (slotIsEmpty(ace.idx, slot.idx) ? t('ui.dashboard.slot_empty_hint', {ace: dispIdx(ace.idx), slot: dispIdx(slot.idx)}) : slotHeadHasNoAce(slot.idx) ? t('ui.dashboard.slot_head_no_ace', {head: dispIdx(slot.idx)}) : (needsReload(ace.idx, slot.idx) ? t('ui.dashboard.reload_hint') : t('ui.dashboard.load')))">
+                    {{ needsReload(ace.idx, slot.idx) ? t('ui.dashboard.reload') : t('ui.dashboard.load') }}
+                  </button>
+                  <button class="slot-load-btn slot-eject-btn"
+                          :class="{locked: ejectLocked(ace.idx, slot.idx)}"
+                          @click.stop="ejectSlot(ace.idx, slot.idx)"
+                          :disabled="isPrinting || slotIsEmpty(ace.idx, slot.idx)"
+                          :title="ejectLocked(ace.idx, slot.idx) ? t('ui.dashboard.eject_locked_hint') : (isPrinting ? t('ui.dashboard.blocked_printing') : t('ui.dashboard.eject_hint'))"
+                          :aria-label="t('ui.dashboard.eject')"><span class="ej-sym">&#x23CF;&#xFE0E;</span></button>
+                </div>
               </div>
             </div>
             <transition name="dry-fade">
@@ -623,6 +638,8 @@
           <span class="th-section-actions">
             <button class="unload-all-btn" @click="unloadAll()"
                     :disabled="isPrinting" :title="isPrinting ? t('ui.dashboard.blocked_printing') : ''">{{ t('ui.dashboard.unload_all') }}</button>
+            <button class="unload-all-btn ej-all-btn" @click="ejectAll()"
+                    :disabled="isPrinting" :title="isPrinting ? t('ui.dashboard.blocked_printing') : t('ui.dashboard.eject_all_hint')">&#x23CF;&#xFE0E; {{ t('ui.dashboard.eject_all') }}</button>
             <button class="cancel-unload-btn" @click="cancelUnloadAll()"
                     :style="{visibility: anyUnloading ? 'visible' : 'hidden'}"
                     :aria-hidden="!anyUnloading"
@@ -1838,9 +1855,10 @@
             <button class="warn" :disabled="printCtlRestartBlocked"
                     :title="printCtlRestartBlocked ? t('ui.control.restart_blocked') : t('ui.restart.firmware_msg')"
                     @click="printCtlRestart('firmware')">{{ t('ui.restart.firmware_btn') }}</button>
-            <button class="warn" :disabled="printCtlRestartBlocked"
+            <button class="warn" v-if="canRebootPrinter" :disabled="printCtlRestartBlocked"
                     :title="printCtlRestartBlocked ? t('ui.control.restart_blocked') : t('ui.restart.printer_msg')"
                     @click="printCtlRestart('printer')">{{ t('ui.restart.printer_btn') }}</button>
+            <span v-else class="restart-manual">{{ t('ui.restart.printer_manual') }}</span>
           </div>
         </div>
       </div>
@@ -2471,6 +2489,11 @@
       </div>
       <p class="muted small" :title="uiTheme === 'new' ? t('ui.config.bg_mode_hint') : null">{{
         uiTheme === 'new' ? t('ui.config.nt_bg_mode_short') : t('ui.config.bg_mode_hint') }}</p>
+      <label class="pickup-clean-toggle" v-if="state.bg_swap.initial_load !== null && state.bg_swap.initial_load !== undefined">
+        <input type="checkbox" :checked="!!state.bg_swap.initial_load"
+               @change="setBgInitial($event.target.checked)">
+        {{ t('ui.config.bg_initial_label') }}
+      </label>
       </div>
       <div class="nt-tile">
       <h3>{{ t('ui.config.pickup_cleaning') }}</h3>
@@ -2831,7 +2854,7 @@
            hint above it repeats the banner in warning colours - inside the
            grey log block the restart line went unnoticed. -->
       <p v-if="rebootNeeded" class="config-restart-hint">⚠ {{ t('ui.common.please_restart') }}
-        <button v-if="restartOffered" class="restart-now" @click="restartNow('printer')">{{ t('ui.restart.printer_btn') }}</button></p>
+        <button v-if="restartOffered && canRebootPrinter" class="restart-now" @click="restartNow('printer')">{{ t('ui.restart.printer_btn') }}</button><span v-else-if="restartOffered" class="restart-manual">{{ t('ui.restart.printer_manual') }}</span></p>
       <pre v-if="configLog" class="config-log-inline">{{ configLog }}</pre>
       <details v-if="showRawConfig" id="raw-config">
         <summary>{{ t('ui.config.raw_editor') }}</summary>
@@ -3246,8 +3269,9 @@ reboot</pre>
            :class="['notif-item', (n.level === 'warn') ? 'notif-warn' : '', (n.level === 'info') ? 'notif-info' : '']">
         <span class="notif-time">{{ notifTime(n) }}</span>
         <span class="notif-msg">{{ n.msg }}</span>
-        <button v-if="notifWantsReboot(n) && restartOffered" class="restart-now"
+        <button v-if="notifWantsReboot(n) && restartOffered && canRebootPrinter" class="restart-now"
                 @click="restartNow('printer')">{{ t('ui.restart.printer_btn') }}</button>
+        <span v-else-if="notifWantsReboot(n) && restartOffered" class="restart-manual">{{ t('ui.restart.printer_manual') }}</span>
         <button class="notif-dismiss" @click="dismissNotification(n.id)"
                 :title="t('ui.common.cancel')">×</button>
       </div>
@@ -3310,6 +3334,14 @@ reboot</pre>
              t('ui.dashboard.' + pickerHeadKind) }}</span></span>
           <small v-if="uiTheme === 'new' && pickerSubline" class="nt-dlg-sub">{{ pickerSubline }}</small></span>
         <span v-if="pickerHeadTag" class="picker-sku" :title="pickerHeadTag">{{ pickerHeadTag }}</span>
+        <!-- Eject lock: a toggle only (never ejects), applies at once.
+             Struck through = locked. -->
+        <button v-if="picker.head === null || picker.head === undefined"
+                type="button" class="eject-lock-btn"
+                :class="{locked: ejectLocked(picker.ace, picker.slot)}"
+                @click="setEjectLock(picker.ace, picker.slot, !ejectLocked(picker.ace, picker.slot))"
+                :title="ejectLocked(picker.ace, picker.slot) ? t('ui.dialog.eject_lock_on_title') : t('ui.dialog.eject_lock_off_title')">{{
+          t('ui.dialog.eject_label') }} <span class="ej-sym">&#x23CF;&#xFE0E;</span></button>
         <button v-if="pickerHasRfid" class="rfid-btn" @click="readPickerRfid"
                 :style="pickerRfidStyle"
                 :title="t('ui.dialog.picker_read_rfid_hint')">
@@ -3751,6 +3783,27 @@ reboot</pre>
           <label><input type="checkbox" v-model="preflight.camera"> {{ t('ui.preflight.pref_camera') }}</label>
           <label :title="t('ui.preflight.pref_flow_cal_title')"><input type="checkbox" v-model="preflight.flowCal"> {{ t('ui.preflight.pref_flow_cal') }}</label>
         </div>
+        <!-- Printer settings, as in the slicer plugin: applied when the
+             print starts; only those the printer reports are shown. -->
+        <div class="preflight-prefs pf-options">
+          <template v-for="k in PF_OPTION_KEYS" :key="'opt-'+k">
+            <label v-if="pfOptionShown(k)">
+              <input type="checkbox" :checked="!!preflight.optionsWant[k]"
+                     @change="pfOptionToggle(k, $event.target.checked)">
+              {{ t('ui.preflight.opt_' + k) }}
+              <button v-if="preflight.optionsWant[k + '_sens'] === 'high' || preflight.optionsWant[k + '_sens'] === 'low'"
+                      type="button" class="pf-sens" @click.prevent="pfSensToggle(k)"
+                      :title="t('ui.preflight.sens_' + preflight.optionsWant[k + '_sens'])">{{
+                preflight.optionsWant[k + '_sens'] === 'high' ? 'H' : 'L' }}</button>
+            </label>
+          </template>
+          <label :title="t('ui.preflight.after_print_title')">{{ t('ui.preflight.after_print') }}
+            <select v-model="preflight.afterPrint">
+              <option value="none">{{ t('ui.preflight.after_none') }}</option>
+              <option value="unload">{{ t('ui.preflight.after_unload') }}</option>
+              <option value="eject">{{ t('ui.preflight.after_eject') }}</option>
+            </select></label>
+        </div>
         <!-- FOrca banner: shown for every FOrcaSlicer file, also uniform ones -->
         <div v-if="preflight.report.forca" class="forca-banner"
              :class="{mixed: preflight.report.nozzles_mixed}">
@@ -3919,6 +3972,8 @@ reboot</pre>
                         - {{ t('ui.preflight.slot_not_set') }}
                       </option>
                     </select>
+                    <span v-if="pfShortT(pfRowsForca(), c.t)" class="pf-subwarn"
+                            :title="pfShortT(pfRowsForca(), c.t)">⚠</span>
                     <span v-else class="muted small">
                       {{ t('ui.preflight.forca_missing', {mat: (c.material || '?').toUpperCase()}) }}
                     </span>
@@ -3930,6 +3985,8 @@ reboot</pre>
               </tbody>
             </table>
           </div>
+          <p v-for="w in pfShortSummary(preflight.report.head_mode ? pfRowsHead('loadout') : pfRowsForca())" :key="'pfs-'+w"
+             class="pf-short-hint">⚠ {{ w }}</p>
           <div class="row">
             <button class="primary"
                     :disabled="preflight.sending !== '' || !forcaFeasible()"
@@ -3977,7 +4034,9 @@ reboot</pre>
             <div class="preflight-swatch"
                  :style="{background: chipBg(s.color)}"></div>
             <div class="preflight-meta">
-              <div><strong>MMU {{ dispIdx(s.ace) }} · Slot {{ dispIdx(s.slot) }}</strong></div>
+              <div><strong>MMU {{ dispIdx(s.ace) }} · Slot {{ dispIdx(s.slot) }}</strong>
+                <span v-if="ejectLocked(s.ace, s.slot)" class="pf-ej-locked ej-sym ej-off"
+                      :title="t('ui.dashboard.eject_locked_hint')">&#x23CF;&#xFE0E;</span></div>
               <div class="muted small">{{ s.material || '?' }}</div>
               <div class="small">{{ s.name }}</div>
               <div class="muted small">{{ s.color || '?' }}<br>RGB({{ rgbDec(s.color) }})</div>
@@ -3994,7 +4053,7 @@ reboot</pre>
                  :style="{background: chipBg(c.hex)}"></div>
             <div class="preflight-meta">
               <div><strong>T{{ dispIdx(c.t) }}</strong></div>
-              <div class="muted small">{{ c.material || '?' }}</div>
+              <div class="muted small">{{ c.material || '?' }}<template v-if="c.subtype"> · {{ c.subtype }}</template></div>
               <div class="small">{{ c.name }}</div>
               <div class="muted small">{{ c.hex }}<br>RGB({{ rgbDec(c.hex) }})</div>
             </div>
@@ -4113,8 +4172,12 @@ reboot</pre>
                       <span class="preflight-dot"
                             :style="{background: chipBg(m.slot.color)}"></span>
                       MMU {{ dispIdx(m.slot.ace) }} Slot {{ dispIdx(m.slot.slot) }}
-                      <span class="muted small">· {{ m.slot.material || '?' }}</span>
+                      <span class="muted small">· {{ m.slot.material || '?' }}<template v-if="m.slot.subtype"> {{ m.slot.subtype }}</template></span>
+                      <span v-if="pfSubWarn(m.t, m.slot.subtype, m.slot.material)" class="pf-subwarn"
+                            :title="pfSubWarn(m.t, m.slot.subtype, m.slot.material)">⚠</span>
                     </template>
+                    <span v-if="pfShortT(pfRowsMulti(mode), m.t)" class="pf-subwarn"
+                            :title="pfShortT(pfRowsMulti(mode), m.t)">⚠</span>
                   </td>
                   <td v-else class="muted">-</td>
                   <td>T{{ dispIdx(m.t) }}</td>
@@ -4128,6 +4191,8 @@ reboot</pre>
                 </tr>
               </tbody>
             </table>
+            <p v-for="w in pfShortSummary(pfRowsMulti(mode))" :key="'pfs-'+w"
+             class="pf-short-hint">⚠ {{ w }}</p>
             <div class="row" v-if="!preflight.report.missing_materials.length
                                    && preflight.report.plans[mode].feasible">
               <button v-if="mode !== 'slicer'"
@@ -4167,7 +4232,9 @@ reboot</pre>
               <div class="preflight-swatch"
                    :style="{background: chipBg(tg.color)}"></div>
               <div class="preflight-meta">
-                <div><strong>{{ headTargetLabel(tg) }}</strong></div>
+                <div><strong>{{ headTargetLabel(tg) }}</strong>
+                  <span v-if="tg.kind === 'ace' && ejectLocked(tg.ace, tg.slot)" class="pf-ej-locked ej-sym ej-off"
+                        :title="t('ui.dashboard.eject_locked_hint')">&#x23CF;&#xFE0E;</span></div>
                 <div class="small">{{ tg.name }}</div>
                 <div class="muted small">{{ tg.color || '?' }}</div>
               </div>
@@ -4182,7 +4249,7 @@ reboot</pre>
                    :style="{background: chipBg(c.hex)}"></div>
               <div class="preflight-meta">
                 <div><strong>T{{ dispIdx(c.t) }}</strong></div>
-                <div class="muted small">{{ c.material || '?' }}</div>
+                <div class="muted small">{{ c.material || '?' }}<template v-if="c.subtype"> · {{ c.subtype }}</template></div>
                 <div class="small">{{ c.name }}</div>
                 <div class="muted small">{{ c.hex }}</div>
               </div>
@@ -4222,7 +4289,12 @@ reboot</pre>
           <button type="button" :class="{sel: pfScope === 'all'}"
                   :title="t('ui.preflight.scope_all_hint')"
                   @click="setPfScope('all')">{{ t('ui.preflight.scope_all') }}</button>
-          <span class="muted small">{{ t(pfScope === 'reorder' ? 'ui.preflight.scope_reorder_hint' : 'ui.preflight.scope_all_hint') }}</span>
+          <label v-if="(state.eject_lock || []).length" class="pf-keeplock small"
+                 :title="t('ui.preflight.keep_locked_hint')">
+            <input type="checkbox" :checked="preflight.keepLocked" :disabled="preflight.busy"
+                   @change="setKeepLocked($event.target.checked)">
+            {{ t('ui.preflight.keep_locked') }}</label>
+          <span class="pf-scope-hint muted small">{{ t(pfScope === 'reorder' ? 'ui.preflight.scope_reorder_hint' : 'ui.preflight.scope_all_hint') }}</span>
         </div>
 <div v-if="uiTheme === 'new' && pfPlanList().length" class="nt-plan-cards">
           <button v-for="p in pfPlanList()" :key="'pc-'+p" type="button" class="nt-plan-card"
@@ -4321,6 +4393,10 @@ reboot</pre>
                                 || ('- ' + t('ui.preflight.not_feasible') + ' -') }}</span>
                           <span class="hm-dd-caret">▾</span>
                         </button>
+                        <span v-if="pfSubWarn(c.t, headTargetSubtype(headEffectiveTargetId(c.t)))" class="pf-subwarn"
+                              :title="pfSubWarn(c.t, headTargetSubtype(headEffectiveTargetId(c.t)))">⚠</span>
+                        <span v-if="pfShortT(pfRowsHead('loadout'), c.t)" class="pf-subwarn"
+                            :title="pfShortT(pfRowsHead('loadout'), c.t)">⚠</span>
                         <div class="hm-dd-list" v-if="hmDropOpen === c.t"
                            :class="{up: hmDropUp}" :style="{maxHeight: hmDropMax + 'px'}">
                           <div class="hm-dd-item"
@@ -4407,6 +4483,10 @@ reboot</pre>
                       {{ headProposalLabel(m) }}
                       <span v-if="m.tier === 'fallback'" class="muted small">· {{ t('ui.preflight.scope_move_spool') }}</span>
                       <span v-if="m.tier === 'copy'" class="muted small">· {{ t('ui.preflight.copies_row_load') }}</span>
+                      <template v-if="m.tier !== 'copy' && m.tier !== 'fallback'">
+                      <span v-if="pfShortT(pfRowsHead(hp), m.t)" class="pf-subwarn"
+                            :title="pfShortT(pfRowsHead(hp), m.t)">⚠</span>
+                      </template>
                     </td>
                     <td v-else class="muted">-</td>
                     <td>←</td>
@@ -4420,6 +4500,8 @@ reboot</pre>
                 </tbody>
               </table>
 
+              <p v-for="w in pfShortSummary(pfRowsHead(hp))" :key="'pfs-'+w"
+             class="pf-short-hint">⚠ {{ w }}</p>
               <div class="row">
                 <button v-if="headPlanFeasible(hp) && (hp !== 'loadout' || headCopyPlan().suggestions.length)"
                         :disabled="preflight.sending !== '' || preflight.applying !== ''"

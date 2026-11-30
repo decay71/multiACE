@@ -34,7 +34,7 @@ from .ace_spool import (SpoolMixin, SPOOLLINK_RESOLVE_METHOD,
                         SPOOLLINK_STARTUP_CHECK_DELAY)
 from .ace_resistance import ResistanceMixin, RESISTANCE_STRIKE_CLEAR_READS
 
-MULTIACE_VERSION = "1.94"
+MULTIACE_VERSION = "1.97"
 # Virtual slicer tools: T4..T31 (stock LOGICAL_EXTRUDER_NUM is 32). T0-T3
 # are the heads as loaded; tool n >= 4 = ACE (n-4)//4, slot (n-4)%4 (the
 # same numbering BMCU-Klipper uses on the U1).
@@ -87,8 +87,8 @@ THREAD_JOIN_TIMEOUT = 0.05
 # external host can detect engine capability. Additive changes do not bump it.
 ACE_API_VERSION = 1
 
-MULTIACE_BUILD_TAG = "c7a7a4c8"
-MULTIACE_BUNDLE_SHA1 = "594db60"
+MULTIACE_BUILD_TAG = "2178fff8"
+MULTIACE_BUNDLE_SHA1 = "2c74084"
 # The klipper modules OUTSIDE the bundle sha (ace.py and its helpers), the
 # fixed order the banner's core= value hashes them in. Computed on disk at
 # startup, never stamped: `core=` is the deploy proof the bundle sha does
@@ -176,6 +176,9 @@ SOFTFAIL_RESCAN_S = 5.0
 # so a unit that missed the startup scan (an unconnected ACE Pro USB-reboots
 # every ~3.5 s) joins without a swap or a restart.
 IDLE_RESCAN_S = 10.0
+# An MMU command of a print waits at most this long for the startup
+# connect (_await_startup).
+STARTUP_AWAIT_S = 60.0
 # At most this many units run at once: the model behind the preflight
 # (T = ace*4 + slot), the head wiring and the display indices is four
 # units. Enforced once, in the scan (startup) and the late-join; a fifth
@@ -817,6 +820,8 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
         self.feed_speed = config.getint('feed_speed', 50)
         self.retract_speed = config.getint('retract_speed', 50)
         self.retract_length = config.getint('retract_length', 100)
+        self.eject_pull = config.getint('eject_pull', 50, minval=0,
+                                        maxval=200)
 
         self.feed_length = config.getint('feed_length', 0)
         self.calibration_sensor = config.get('calibration_sensor', None)
@@ -861,6 +866,8 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
         # forming, then retracts as usual; background unloads are refused
         # (a parked head cannot reach the cutter). Empty = off.
         self.unload_cut_macro = (config.get('unload_cut_macro', '') or '').strip()
+        # Heads cut by ACE_CUT_HEAD and not loaded since.
+        self._cut_heads_done = set()
         # Heads that carry a cutter, internal numbering 0-3 like every head
         # list in the config ("0,1"); empty = every head. Heads not listed
         # keep the normal tip forming.
@@ -1256,6 +1263,13 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             'dry_exhaust_delay', 20., minval=0., maxval=300.)
         self._dry_exhaust_pending = {}
         self._dry_exhaust_seq = 0
+        # Slots the user locked against eject ('<ace>_<slot>': True): no
+        # eject button, skipped by ACE_EJECT_ALL and a print-end eject.
+        self._eject_lock = {}
+        if self.save_variables:
+            _el = self.save_variables.allVariables.get('ace__eject_lock', None)
+            if isinstance(_el, dict):
+                self._eject_lock = {str(k): True for k, v in _el.items() if v}
         self._auto_dry_cfg = {}
         if self.save_variables:
             _sv = self.save_variables.allVariables.get('ace__auto_dry', None)
@@ -2110,6 +2124,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
         if self.resistance_pause:
             self.airlog_enable = True
         self._coil_baseline = {}        # (site,head,ace,slot,push,noisy) -> EMA
+        self._coil_seed_n = {}          # same key -> last seed reads
         self._resistance_strikes = {}   # (ace,slot) -> suspects this print
         self._resistance_head_strikes = {}  # head -> suspects this print (A)
         self._resistance_lane_ok = {}   # (ace,slot) -> consecutive healthy reads
@@ -2340,23 +2355,15 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             desc=self.cmd_ACE_SWAP_HEAD_help)
         self.gcode.register_command(
             'ACE_TOOL', self.cmd_ACE_TOOL, desc=self.cmd_ACE_TOOL_help)
-        # Virtual slicer tools: T<n> for n >= 4. Stock 1.5.1+ ships its own
-        # T4..T31 macros (SWITCH_OF_EXTENDED_EXTRUDER, wrapped at ready), so
-        # registering here only takes effect on firmware without them.
-        _vt_taken = []
-        for _vt in range(4, VIRTUAL_TOOL_MAX + 1):
-            try:
-                self.gcode.register_command(
-                    'T%d' % _vt, self.cmd_ACE_TOOL_virtual,
-                    desc='[multiACE] virtual tool %d = MMU %d / Slot %d'
-                         % ((_vt,) + tuple(
-                             x + 1 for x in virtual_tool_slot(_vt))))
-            except Exception:
-                _vt_taken.append(_vt)
-        if _vt_taken:
-            logging.info('[multiACE] T%d..T%d already defined (stock macros), '
-                         'routed via SWITCH_OF_EXTENDED_EXTRUDER'
-                         % (_vt_taken[0], _vt_taken[-1]))
+        # Virtual slicer tools: T<n> for n >= 4, registered at klippy:connect
+        # (_register_virtual_tools): by then every config section has
+        # loaded, so stock 1.5.1+ T4..T31 macros (SWITCH_OF_EXTENDED_EXTRUDER,
+        # wrapped at ready) are in place wherever [ace] sits in printer.cfg.
+        # Registered here, an [ace] loaded before the macro section took the
+        # names first and the stock macro halted Klipper ("gcode command T4
+        # already registered").
+        self.printer.register_event_handler('klippy:connect',
+                                            self._register_virtual_tools)
         self.gcode.register_command(
             'ACE_HEAD_STATUS', self.cmd_ACE_HEAD_STATUS,
             desc=self.cmd_ACE_HEAD_STATUS_help)
@@ -2366,6 +2373,18 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
         self.gcode.register_command(
             'ACE_UNLOAD_ALL_HEADS', self.cmd_ACE_UNLOAD_ALL_HEADS,
             desc=self.cmd_ACE_UNLOAD_ALL_HEADS_help)
+        self.gcode.register_command(
+            'ACE_EJECT', self.cmd_ACE_EJECT,
+            desc=self.cmd_ACE_EJECT_help)
+        self.gcode.register_command(
+            'ACE_EJECT_ALL', self.cmd_ACE_EJECT_ALL,
+            desc=self.cmd_ACE_EJECT_ALL_help)
+        self.gcode.register_command(
+            'ACE_SET_EJECT_LOCK', self.cmd_ACE_SET_EJECT_LOCK,
+            desc=self.cmd_ACE_SET_EJECT_LOCK_help)
+        self.gcode.register_command(
+            'ACE_CUT_HEAD', self.cmd_ACE_CUT_HEAD,
+            desc=self.cmd_ACE_CUT_HEAD_help)
         self.gcode.register_command(
             'ACE_UNLOAD_ALL_CANCEL', self.cmd_ACE_UNLOAD_ALL_CANCEL,
             desc='[multiACE] Cancel a running ACE_UNLOAD_ALL_HEADS after '
@@ -3299,6 +3318,8 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
              getattr(self, '_save_spool_db', None)),
             ('overrides', getattr(self, '_slot_overrides', {}),
              getattr(self, '_save_slot_overrides', None)),
+            ('eject_lock', getattr(self, '_eject_lock', {}),
+             self._save_eject_lock),
             ('auto_dry', getattr(self, '_auto_dry_cfg', {}),
              lambda: self.save_variable('ace__auto_dry', self._auto_dry_cfg,
                                         write=True)),
@@ -3316,7 +3337,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                 return int(val['ace_index']), int(key), val
             if name == 'bg_staged':
                 return int(val[0]), int(key), int(val[1])
-            if name in ('bindings', 'overrides'):
+            if name in ('bindings', 'overrides', 'eject_lock'):
                 a, sl = str(key).split('_', 1)
                 return int(a), int(sl), val
             if name == 'auto_dry':
@@ -3334,7 +3355,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             return sub, v
         if name == 'bg_staged':
             return sub, (idx, payload)
-        if name in ('bindings', 'overrides'):
+        if name in ('bindings', 'overrides', 'eject_lock'):
             return '%d_%d' % (idx, sub), payload
         return str(idx), payload
 
@@ -5190,6 +5211,40 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
 
         self._wrap_resume_command()
 
+        # The MMU scan and connect waits for units (startup budget, probe
+        # retries). Run as a reactor callback, not inside klippy:ready: the
+        # ready handlers of every other section run first, and nothing they
+        # set up is missing when a print starts in that window (HW
+        # 2026-11-29: a print 0.2 s after the restart hit the stock
+        # filament_entangle_detect before its ready handler had run).
+        self._startup_pending = True
+        self.reactor.register_callback(self._startup_connect)
+
+    def _startup_connect(self, eventtime=None):
+        """The startup MMU scan, unit placement and connect (from
+        _handle_ready). Clears _startup_pending when done, whatever the
+        outcome; MMU commands of a print wait for that."""
+        try:
+            self._startup_connect_body()
+        finally:
+            self._startup_pending = False
+
+    def _await_startup(self, what):
+        """Hold an MMU command until the startup connect is done (at most
+        STARTUP_AWAIT_S). A print started right after a restart reaches its
+        auto-load block before the MMUs are connected."""
+        if not getattr(self, '_startup_pending', False):
+            return
+        logging.info('[multiACE] %s waits for the MMU startup' % what)
+        until = self.reactor.monotonic() + STARTUP_AWAIT_S
+        while (getattr(self, '_startup_pending', False)
+               and self.reactor.monotonic() < until):
+            self.reactor.pause(self.reactor.monotonic() + 0.25)
+        logging.info('[multiACE] %s: MMU startup %s' % (
+            what, 'still running - continuing'
+            if getattr(self, '_startup_pending', False) else 'done'))
+
+    def _startup_connect_body(self):
         self._startup_table_existed = bool(
             self._unit_places and any(e and e.get('key') for e in self._unit_places))
         self._startup_wait_active = not self._startup_table_existed
@@ -6899,6 +6954,19 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             logging.info('[multiACE] history write failed (ignored): %s' % e)
 
     def _on_print_start(self, *args):
+        if getattr(self, '_startup_pending', False):
+            # The checks below read the connected MMUs; run them once the
+            # startup connect is done.
+            logging.info('[multiACE] print started during the MMU startup - '
+                         'print start checks wait for it')
+
+            def _later(eventtime):
+                if getattr(self, '_startup_pending', False):
+                    return eventtime + 0.25
+                self._on_print_start(*args)
+                return self.reactor.NEVER
+            self.reactor.register_timer(_later, self.reactor.NOW)
+            return
         self._job_note_start()
         self._calibration_abort('print started')
         occupied = self._calibration_route_occupied()
@@ -7311,6 +7379,14 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
     def log_always(self, msg: str, color=False):
         c_msg = self._color_message(msg) if color else msg
         self.gcode.respond_raw(c_msg)
+
+    def log_recovery(self, msg):
+        """A step of a recovery that is still running (reconnect attempt,
+        retry): console and klippy.log only, no web notification - it
+        heals itself in most cases, and only the final outcome (pause,
+        give-up) belongs in front of the user."""
+        self.gcode.respond_raw(msg)
+        logging.warning(msg)
 
     def log_warn(self, msg):
         # Intermediate/recoverable events: reconnect attempts, timeouts
@@ -8750,7 +8826,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             # Skipped when _reconnect_or_pause already told this loss.
             if idx not in self._comms_loss_warned:
                 self._comms_loss_warned.add(idx)
-                self.log_warn(self._t('msg.ace_serial_failed',
+                self.log_recovery(self._t('msg.ace_serial_failed',
                     ace=self._disp(idx), error=err))
             try:
                 self._state_log.error('ACE_FAILED idx=%d error=%s', idx, err)
@@ -8959,7 +9035,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             # answers again (_open_ace).
             if idx not in self._comms_loss_warned:
                 self._comms_loss_warned.add(idx)
-                self.log_warn(self._t('msg.ace_comms_lost_reconnecting',
+                self.log_recovery(self._t('msg.ace_comms_lost_reconnecting',
                     ace=self._disp(idx), error=err))
             try:
                 self._state_log.warning('COMMS_LOST idx=%d error=%s', idx, err)
@@ -9391,7 +9467,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                         except Exception as e:
                             # warn: one failed retry SEND, the ladder keeps
                             # going - fa_failed_final stays the red one.
-                            self.log_warn(self._t('msg.fa_retry_send_failed',
+                            self.log_recovery(self._t('msg.fa_retry_send_failed',
                                 error=e))
                             self._fa_log.error(
                                 'start_feed_assist RETRY send failed: %s' % e)
@@ -11849,7 +11925,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                 reconnect_count += 1
                 # warn: a reconnect attempt follows immediately; red only if
                 # the recovery gives up (pause path / final error below).
-                self.log_warn(self._t('msg.ace_wait_timeout_reconnect',
+                self.log_recovery(self._t('msg.ace_wait_timeout_reconnect',
                     ace=self._disp(idx), timeout=timeout,
                     status=info.get('status', '?'),
                     attempt=reconnect_count, max=max_reconnects))
@@ -12222,7 +12298,14 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
         return None
 
     def _unit_reports_moves(self, idx):
-        """True for a unit whose status carries move reports."""
+        """True for a unit whose status carries move reports. The cap
+        answers before the first move (a fresh unit has no report yet);
+        the status check covers an older codec without the cap."""
+        try:
+            if self._cap(idx, 'move_reports'):
+                return True
+        except Exception:
+            pass
         try:
             info = (getattr(self, '_info_per_ace', None) or {}).get(idx) or {}
             if isinstance(info.get('motion'), dict):
@@ -12395,6 +12478,471 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                 'waiting)' % (self._disp(self._active_device_index
                                          if ace is None else ace),
                               self._disp(index), length))
+
+    # ---- eject: wind a spool out of its MMU slot ------------------------
+    # Unwind until the slot's input gate (the presence sensor every unit
+    # reports, ACE Pro included) reads empty, then pull eject_pull mm more
+    # so the end hangs free of the inlet. A unit that can stop a running
+    # unwind (ACE 2, and units that report their moves: ace2k, CFS Nano)
+    # gets one continuous unwind, stopped when the gate empties; a unit
+    # that reports the unwind ended without the strand leaving (the end
+    # stuck in the inlet) stops the eject at once. An ACE Pro does not
+    # stop a running unwind on request, so it keeps short steps. A head
+    # fed from the slot is unloaded first.
+    EJECT_STEP_MM = 80
+    EJECT_GATE_WAIT = 2.5      # s for the gate to report after a step
+    EJECT_EXTRA_MM = 300       # cap past the configured load length
+    # unit end reasons that mean the strand did not leave and pulling
+    # again moves nothing (ace2k: the end sits in the inlet past the
+    # wheel, e.g. a thick tip)
+    EJECT_STUCK_ENDS = ('unload_incomplete', 'stuck', 'tangled',
+                        'motor_stalled')
+
+    cmd_ACE_EJECT_help = ('Winds a spool out of its MMU slot: ACE_EJECT '
+                          'ACE=<n> SLOT=<s> [PULL=<mm>] [FORCE=1]. A head fed '
+                          'from the slot is unloaded first. PULL = mm past '
+                          'the point where the slot reads empty (default '
+                          'eject_pull). FORCE=1 ejects a slot locked against '
+                          'eject.')
+
+    def _eject_gate(self, ace, slot):
+        try:
+            return (self._gate_status_per_ace.get(ace)
+                    or [GATE_UNKNOWN] * 4)[slot]
+        except Exception:
+            return GATE_UNKNOWN
+
+    def _eject_heads_for(self, ace, slot):
+        """Heads whose filament comes from this slot: a load stamp, or a
+        background-staged strand."""
+        heads = []
+        for h in range(4):
+            src = self._head_source.get(h)
+            if (src and src.get('ace_index') == ace
+                    and src.get('slot') == slot):
+                heads.append(h)
+                continue
+            st = (getattr(self, '_bg_staged', None) or {}).get(h)
+            if st and tuple(st) == (ace, slot):
+                heads.append(h)
+        return heads
+
+    def _eject_unmapped_head(self, ace, slot):
+        """A head that holds filament without a stamp but could be fed by
+        this slot. Ejecting would pull the strand out of a cold head."""
+        for h in range(4):
+            if self._head_source.get(h) or not self.head_uses_ace(h):
+                continue
+            if self._ace_mode == 'head':
+                if self.head_ace_for(h) != ace:
+                    continue
+            elif h != slot:
+                continue
+            sensor = self.printer.lookup_object(
+                'filament_motion_sensor e%d_filament' % h, None)
+            try:
+                if sensor and self._head_filament_present(sensor, h):
+                    return h
+            except Exception:
+                pass
+        return None
+
+    def _eject_blocked_by_print(self, gcmd):
+        """An eject typed in by hand while a print runs (not paused) does
+        nothing. Lines of the print file (eject after the print end) run."""
+        try:
+            if not self._is_actively_printing():
+                return False
+            sd = self.printer.lookup_object('virtual_sdcard', None)
+            if sd is not None and sd.is_cmd_from_sd():
+                return False
+        except Exception:
+            return False
+        logging.info('[multiACE] %s ignored: print is running, not paused'
+                     % gcmd.get_command())
+        self.log_warn(self._t('msg.eject_print_running'))
+        return True
+
+    def cmd_ACE_EJECT(self, gcmd):
+        ace = gcmd.get_int('ACE')
+        slot = gcmd.get_int('SLOT')
+        pull = gcmd.get_int('PULL', int(getattr(self, 'eject_pull', 50)))
+        if slot < 0 or slot > 3:
+            raise self._ace_error(gcmd, 'SLOT must be 0-3', code=200)
+        if pull < 0 or pull > 200:
+            raise self._ace_error(gcmd, 'PULL must be 0-200', code=200)
+        if self._eject_blocked_by_print(gcmd):
+            return
+        if self._eject_locked(ace, slot) and not gcmd.get_int('FORCE', 0):
+            logging.info('[multiACE] ACE_EJECT MMU %d slot %d skipped: '
+                         'eject lock' % (ace, slot))
+            self.log_warn(self._t('msg.eject_locked', ace=self._disp(ace),
+                                  slot=self._disp(slot)))
+            return
+        self._eject_one(gcmd, ace, slot, pull)
+
+    cmd_ACE_SET_EJECT_LOCK_help = ('Locks a slot against eject: '
+                                   'ACE_SET_EJECT_LOCK ACE=<n> SLOT=<s> '
+                                   'LOCK=0|1. A locked slot is skipped by '
+                                   'ACE_EJECT, ACE_EJECT_ALL and a print-end '
+                                   'eject.')
+
+    def _eject_locked(self, ace, slot):
+        return bool((getattr(self, '_eject_lock', None) or {})
+                    .get('%d_%d' % (int(ace), int(slot))))
+
+    def _save_eject_lock(self):
+        self.save_variable('ace__eject_lock', dict(self._eject_lock),
+                           write=True)
+
+    def cmd_ACE_SET_EJECT_LOCK(self, gcmd):
+        ace = gcmd.get_int('ACE')
+        slot = gcmd.get_int('SLOT')
+        lock = gcmd.get_int('LOCK', 1)
+        if ace < 0 or ace > 3:
+            raise self._ace_error(gcmd, 'ACE must be 0-3', code=200)
+        if slot < 0 or slot > 3:
+            raise self._ace_error(gcmd, 'SLOT must be 0-3', code=200)
+        key = '%d_%d' % (ace, slot)
+        if lock:
+            self._eject_lock[key] = True
+        else:
+            self._eject_lock.pop(key, None)
+        self._save_eject_lock()
+        logging.info('[multiACE] eject lock MMU %d slot %d: %s'
+                     % (ace, slot, 'on' if lock else 'off'))
+        self.log_always(self._t('msg.eject_lock_on' if lock
+                                else 'msg.eject_lock_off',
+                                ace=self._disp(ace), slot=self._disp(slot)))
+
+    def _eject_one(self, gcmd, ace, slot, pull):
+        """Eject one slot. Returns True when the slot ended empty."""
+        if self._eject_prepare(gcmd, ace, slot) == 'empty':
+            return True
+        cap = self._eject_cap(ace, slot)
+        speed = self.get_retract_speed(ace)
+        self.log_always(self._t('msg.eject_start', ace=self._disp(ace),
+                                slot=self._disp(slot)))
+        if self._eject_continuous_ok(ace):
+            empty, moved, why = self._eject_pull_continuous(ace, slot, cap,
+                                                            speed)
+        else:
+            empty, moved, why = self._eject_pull_steps(ace, slot, cap, speed)
+        return self._eject_finish(ace, slot, pull, speed, empty, moved, why)
+
+    def _eject_cap(self, ace, slot):
+        try:
+            return int(self.get_load_length(ace, slot)) + self.EJECT_EXTRA_MM
+        except Exception:
+            return 2400
+
+    def _eject_prepare(self, gcmd, ace, slot):
+        """Checks before an eject and unloads the heads the slot feeds.
+        Returns 'empty' when the slot is already empty, else 'go'. Raises
+        when the eject must not run."""
+        disp_a, disp_s = self._disp(ace), self._disp(slot)
+        if not self._connected_per_ace.get(ace, False):
+            raise self._ace_error(
+                gcmd, self._t('msg.eject_not_connected', ace=disp_a),
+                code=208)
+        gate = self._eject_gate(ace, slot)
+        deadline = self.reactor.monotonic() + 5.0
+        while gate == GATE_UNKNOWN and self.reactor.monotonic() < deadline:
+            self.reactor.pause(self.reactor.monotonic() + 0.25)
+            gate = self._eject_gate(ace, slot)
+        if gate == GATE_EMPTY:
+            self.log_always(self._t('msg.eject_already_empty',
+                                    ace=disp_a, slot=disp_s))
+            return 'empty'
+        if gate == GATE_UNKNOWN:
+            raise self._ace_error(
+                gcmd, self._t('msg.eject_gate_unknown', ace=disp_a,
+                              slot=disp_s), code=208)
+        stray = self._eject_unmapped_head(ace, slot)
+        if stray is not None:
+            raise self._ace_error(
+                gcmd, self._t('msg.eject_head_unmapped', ace=disp_a,
+                              slot=disp_s, head=self._disp(stray)),
+                code=200)
+        for h in self._eject_heads_for(ace, slot):
+            self.log_always(self._t('msg.eject_unload_head', ace=disp_a,
+                                    slot=disp_s, head=self._disp(h)))
+            self.gcode.run_script_from_command('ACE_UNLOAD_HEAD HEAD=%d' % h)
+            if (not getattr(self, '_last_unload_ok', True)
+                    or self._head_source.get(h)):
+                raise self._ace_error(
+                    gcmd, self._t('msg.eject_unload_failed', ace=disp_a,
+                                  slot=disp_s, head=self._disp(h)),
+                    code=210)
+        return 'go'
+
+    def _eject_finish(self, ace, slot, pull, speed, empty, moved, why):
+        """After the unwind: report a strand that did not leave, else pull
+        `pull` mm more. Returns True when the slot ended empty."""
+        disp_a, disp_s = self._disp(ace), self._disp(slot)
+        if not empty:
+            logging.info('[multiACE] eject MMU %d slot %d: gate still '
+                         'occupied after %d mm (%s)'
+                         % (ace, slot, moved, why or 'no unit report'))
+            key = ('msg.eject_end_at_inlet' if why in self.EJECT_STUCK_ENDS
+                   else 'msg.eject_stuck')
+            # Amber: nothing broke, the end only needs a hand.
+            self.log_warn(self._t(key, ace=disp_a, slot=disp_s, mm=moved))
+            return False
+        if pull > 0:
+            self._retract(slot, pull, speed, head=-1, ace=ace)
+        logging.info('[multiACE] eject MMU %d slot %d: empty after %d mm, '
+                     'pulled %d mm more' % (ace, slot, moved, pull))
+        self.log_always(self._t('msg.eject_done', ace=disp_a, slot=disp_s,
+                                mm=moved, pull=pull))
+        return True
+
+    def _eject_unit_parallel(self, gcmd, ace, slots, pull):
+        """Eject several slots of one unit that moves lanes at the same time
+        (lanes_concurrent, ace2k): heads are unloaded one by one, then every
+        lane unwinds at once, each stopped when its gate empties. Returns
+        the slots that did not end empty."""
+        go = []
+        failed = []
+        for slot in slots:
+            if self._unload_all_cancel:
+                return failed
+            try:
+                if self._eject_prepare(gcmd, ace, slot) == 'go':
+                    go.append(slot)
+            except Exception as e:
+                logging.info('[multiACE] eject MMU %d slot %d not started: '
+                             '%s' % (ace, slot, e))
+                self.log_error(str(e))
+                failed.append(slot)
+        if not go:
+            return failed
+        speed = self.get_retract_speed(ace)
+        caps = {sl: self._eject_cap(ace, sl) for sl in go}
+        logging.info('[multiACE] eject MMU %d: slots %s in parallel'
+                     % (ace, ','.join(str(sl) for sl in go)))
+        self.log_always(self._t('msg.eject_parallel_start',
+                                ace=self._disp(ace),
+                                slots=', '.join(str(self._disp(sl))
+                                                for sl in go)))
+        res = self._eject_pull_parallel(ace, go, caps, speed)
+        for slot in go:
+            empty, moved, why = res[slot]
+            if not self._eject_finish(ace, slot, pull, speed, empty, moved,
+                                      why):
+                failed.append(slot)
+        return failed
+
+    def _eject_continuous_ok(self, idx):
+        """True for a unit whose running unwind can be stopped: one that
+        reports its moves (ace2k, CFS Nano) or an ACE 2."""
+        try:
+            return bool(self._unit_reports_moves(idx)
+                        or self._cap(idx, 'v2_command_set'))
+        except Exception:
+            return False
+
+    def _eject_wait_gate(self, ace, slot, seconds):
+        until = self.reactor.monotonic() + seconds
+        while True:
+            if self._eject_gate(ace, slot) == GATE_EMPTY:
+                return True
+            if self.reactor.monotonic() >= until:
+                return False
+            self.reactor.pause(self.reactor.monotonic() + 0.2)
+
+    def _eject_pull_steps(self, ace, slot, cap, speed):
+        """Short unwind steps until the gate reads empty (ACE Pro)."""
+        moved = 0
+        empty = self._eject_gate(ace, slot) == GATE_EMPTY
+        while not empty and moved < cap:
+            step = min(self.EJECT_STEP_MM, cap - moved)
+            self._retract(slot, step, speed, head=-1, ace=ace)
+            moved += step
+            empty = self._eject_wait_gate(ace, slot, self.EJECT_GATE_WAIT)
+        return empty, moved, None
+
+    def _eject_pull_continuous(self, ace, slot, cap, speed):
+        """One unwind of up to `cap` mm, stopped when the gate empties.
+        Returns (empty, mm, why): mm as the unit measured it when it
+        reports its moves, else estimated from the time; why = the unit's
+        end reason (unload_incomplete, stuck, runout, ...) or None."""
+        return self._eject_pull_parallel(ace, [slot], {slot: cap},
+                                         speed)[slot]
+
+    def _eject_pull_parallel(self, ace, slots, caps, speed):
+        """Unwind every slot of `slots` on unit `ace` at once (one slot =
+        the plain continuous eject), each up to caps[slot] mm and stopped
+        when its gate empties. Returns {slot: (empty, mm, why)}."""
+        reports = self._unit_reports_moves(ace)
+        seq0 = {sl: self._move_report_seq(ace, sl) for sl in slots}
+
+        def _noop(self, response):
+            pass
+        if self._cap(ace, 'needs_fa_prestop'):
+            for sl in slots:
+                try:
+                    self.send_request_to(ace, {
+                        'method': 'stop_feed_assist',
+                        'params': {'index': sl}}, _noop)
+                except Exception:
+                    pass
+                if self._feed_assist_per_ace.get(ace, -1) == sl:
+                    self._feed_assist_per_ace[ace] = -1
+                    if ace == self._active_device_index:
+                        self._feed_assist_index = -1
+        self.wait_ace_ready_on(ace)
+        out = {}
+        live = []
+        t0 = {}
+        for sl in slots:
+            request = {'method': 'unwind_filament',
+                       'params': {'index': sl, 'length': int(caps[sl]),
+                                  'speed': speed}}
+            refused = False
+            for attempt in range(RETRACT_SEND_RETRIES + 1):
+                resp = self._tipform_send(ace, request, RETRACT_REPLY_TIMEOUT)
+                if resp is None or not self._tipform_rejected(resp):
+                    break
+                logging.info('[multiACE] eject MMU %d slot %d: unwind '
+                             'refused (%s), attempt %d/%d'
+                             % (ace, sl, resp.get('msg'), attempt + 1,
+                                RETRACT_SEND_RETRIES + 1))
+                if attempt >= RETRACT_SEND_RETRIES:
+                    refused = True
+                    break
+                self.reactor.pause(self.reactor.monotonic()
+                                   + RETRACT_RETRY_PAUSE)
+            if refused:
+                out[sl] = (False, 0, 'refused')
+                continue
+            t0[sl] = self.reactor.monotonic()
+            live.append(sl)
+
+        def _ours(sl):
+            m = self._move_report(ace, sl)
+            try:
+                if (m is not None and m.get('kind') == 'retract'
+                        and int(m.get('seq', 0)) > int(seq0[sl])):
+                    return m
+            except Exception:
+                pass
+            return None
+        state = {}       # slot -> 'empty' | 'ended' | 'timeout'
+        elapsed = {}
+        while len(state) < len(live):
+            for sl in live:
+                if sl in state:
+                    continue
+                now = self.reactor.monotonic()
+                if self._eject_gate(ace, sl) == GATE_EMPTY:
+                    state[sl] = 'empty'
+                elif reports and (_ours(sl) or {}).get('running') is False:
+                    state[sl] = 'ended'
+                elif now - t0[sl] >= (caps[sl] / float(max(speed, 1))
+                                      + RETRACT_END_GRACE):
+                    state[sl] = 'timeout'
+                else:
+                    continue
+                elapsed[sl] = now - t0[sl]
+                if state[sl] == 'empty':
+                    method = ('stop_unwind_filament' if reports
+                              else 'stop_feed_filament')
+                    try:
+                        self.send_request_to(ace, {
+                            'method': method, 'params': {'index': sl}},
+                            _noop)
+                    except Exception:
+                        pass
+            if len(state) < len(live):
+                self.reactor.pause(self.reactor.monotonic() + 0.2)
+        stopped = [sl for sl in live if state[sl] == 'empty']
+        if stopped:
+            if reports:
+                until = self.reactor.monotonic() + 3.0
+                while self.reactor.monotonic() < until:
+                    if all((_ours(sl) or {}).get('running') is False
+                           for sl in stopped):
+                        break
+                    self.reactor.pause(self.reactor.monotonic() + 0.2)
+            else:
+                self.wait_ace_ready_on(ace)
+        for sl in live:
+            empty = state[sl] == 'empty'
+            if not empty:
+                # The gate can report a moment after the unit's own end.
+                empty = self._eject_wait_gate(ace, sl, self.EJECT_GATE_WAIT)
+            m = _ours(sl) if reports else None
+            why = m.get('stop') if m is not None else None
+            try:
+                moved = float(m.get('mm') or 0.0) if m is not None else None
+            except (TypeError, ValueError):
+                moved = None
+            if moved is None:
+                moved = min(float(caps[sl]), elapsed[sl] * speed)
+            out[sl] = (empty, int(round(moved)), why)
+        return out
+
+    cmd_ACE_EJECT_ALL_help = ('Winds every spool out of the connected MMUs: '
+                              'ACE_EJECT_ALL [ACE=<n>] [PULL=<mm>]. ACE = '
+                              'only this MMU. Heads fed from them are '
+                              'unloaded first; locked slots are skipped.')
+
+    def cmd_ACE_EJECT_ALL(self, gcmd):
+        pull = gcmd.get_int('PULL', int(getattr(self, 'eject_pull', 50)))
+        if pull < 0 or pull > 200:
+            raise self._ace_error(gcmd, 'PULL must be 0-200', code=200)
+        only = gcmd.get_int('ACE', -1)
+        if only >= 0 and only >= len(self._ace_devices):
+            raise self._ace_error(gcmd, 'ACE %d is not a place' % only,
+                                  code=200)
+        if self._eject_blocked_by_print(gcmd):
+            return
+        self._unload_all_active = True
+        self._unload_all_cancel = False
+        failed = []
+        try:
+            for ace in range(len(self._ace_devices)):
+                if only >= 0 and ace != only:
+                    continue
+                if not self._connected_per_ace.get(ace, False):
+                    continue
+                todo = []
+                for slot in range(4):
+                    if self._eject_gate(ace, slot) != GATE_AVAILABLE:
+                        continue
+                    if self._eject_locked(ace, slot):
+                        logging.info('[multiACE] eject all: MMU %d slot %d '
+                                     'skipped (eject lock)' % (ace, slot))
+                        continue
+                    todo.append(slot)
+                if (len(todo) > 1 and self._eject_continuous_ok(ace)
+                        and self._cap(ace, 'lanes_concurrent') is True):
+                    for slot in self._eject_unit_parallel(gcmd, ace, todo,
+                                                          pull):
+                        failed.append('%d/%d' % (self._disp(ace),
+                                                 self._disp(slot)))
+                    if self._unload_all_cancel:
+                        self.log_always(self._t('msg.eject_all_cancelled'))
+                        return
+                    continue
+                for slot in todo:
+                    if self._unload_all_cancel:
+                        self.log_always(self._t('msg.eject_all_cancelled'))
+                        return
+                    if not self._eject_one(gcmd, ace, slot, pull):
+                        failed.append('%d/%d' % (self._disp(ace),
+                                                 self._disp(slot)))
+        finally:
+            self._unload_all_active = False
+            self._unload_all_cancel = False
+        if failed:
+            # Each slot already said so (amber); the summary goes to the
+            # log only, not a second note on screen.
+            logging.info('[multiACE] eject all: slots still holding '
+                         'filament: %s' % ', '.join(failed))
+        else:
+            self.log_always(self._t('msg.eject_all_done'))
 
     def _set_feeding_speed(self, index, speed):
         def callback(self, response):
@@ -17183,6 +17731,13 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
     HOST_TAG_READ_TRIES = 10
     HOST_TAG_READ_RETRY_S = 3.0
     HOST_TAG_READ_WAIT_S = 120.0
+    # An insert load the unit ends 'blocked' (resistance right at the
+    # start: the tip is not in the wheel yet, or the hand still holds the
+    # filament) is tried again every HOST_TAG_BLOCKED_RETRY_S for up to
+    # HOST_TAG_BLOCKED_WINDOW_S: the unit pulls in only on an insert edge,
+    # pushing the filament further after the stop does nothing by itself.
+    HOST_TAG_BLOCKED_RETRY_S = 5.0
+    HOST_TAG_BLOCKED_WINDOW_S = 30.0
     # Two lanes share one antenna (pairs 0-1, 2-3), and the firmware gives
     # a tag to the lane that moves. A neighbour spool hung up during the
     # read can thus be read as this lane's. A read waits this long before
@@ -17339,6 +17894,39 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             return 0.0
 
     def _host_tag_read(self, idx, slot, load=False, manual=False):
+        ok, msg = self._host_tag_read_once(idx, slot, load, manual)
+        if not (load and getattr(self, '_host_tag_last_end', None)
+                == 'blocked'):
+            return ok, msg
+        self.log_warn(self._t('msg.host_tag_blocked_retry',
+                                ace=self._disp(idx), slot=self._disp(slot),
+                                s=int(self.HOST_TAG_BLOCKED_WINDOW_S)))
+        until = self.reactor.monotonic() + self.HOST_TAG_BLOCKED_WINDOW_S
+        n = 0
+        while getattr(self, '_host_tag_last_end', None) == 'blocked':
+            if self.reactor.monotonic() + self.HOST_TAG_BLOCKED_RETRY_S \
+                    > until:
+                logging.info('[multiACE] [tag] MMU %d slot %d: still '
+                             'blocked after %d retries - giving up'
+                             % (idx, slot, n))
+                self.log_warn(self._t('msg.host_tag_blocked_gave_up',
+                                        ace=self._disp(idx),
+                                        slot=self._disp(slot)))
+                break
+            self.reactor.pause(self.reactor.monotonic()
+                               + self.HOST_TAG_BLOCKED_RETRY_S)
+            if self._gate_status_per_ace.get(
+                    idx, [GATE_UNKNOWN] * 4)[slot] != GATE_AVAILABLE:
+                logging.info('[multiACE] [tag] MMU %d slot %d: gate no '
+                             'longer occupied - no retry' % (idx, slot))
+                break
+            n += 1
+            logging.info('[multiACE] [tag] MMU %d slot %d: insert load '
+                         'blocked, retry %d' % (idx, slot, n))
+            ok, msg = self._host_tag_read_once(idx, slot, load, manual)
+        return ok, msg
+
+    def _host_tag_read_once(self, idx, slot, load=False, manual=False):
         """Read the tag of (idx, slot) and wait for the end (greenlet:
         pauses the reactor). load=True (an insert): the unit's own load -
         pull to the parking distance, search past it, back to the parking
@@ -17360,6 +17948,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                 return {}
 
         n0 = int(_slot().get('tag_search_n', 0) or 0)
+        self._host_tag_last_end = None
         key = (idx, slot)
         v0 = (self._host_tag_verdict.get(key) or (0,))[0]
         self._host_tag_search[key] = (self.reactor.monotonic(),
@@ -17392,6 +17981,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             if int(s.get('tag_search_n', 0) or 0) <= n0:
                 continue
             end = s.get('tag_search_end')
+            self._host_tag_last_end = end
             if end in ('read', 'uid'):
                 ok_text = 'tag read' if end == 'read' else 'tag UID read'
                 if not manual:
@@ -20051,6 +20641,57 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             return True
         return str(resp.get('msg', '')).strip().upper() == 'FORBIDDEN'
 
+    cmd_ACE_CUT_HEAD_help = ('[multiACE] Cut the filament of a head with '
+                             'a cutter before it parks, HEAD=<0-3> '
+                             '(stamped by the preflight ahead of a '
+                             'background swap)')
+
+    def cmd_ACE_CUT_HEAD(self, gcmd):
+        """Run the cut macro on the ACTIVE head that is about to park, so
+        the background swap that follows skips the tip forming. Does
+        nothing on a head without a cutter, an empty head or a head that
+        is not the active one (the background swap then refuses and the
+        swap runs inline, as before)."""
+        head = gcmd.get_int('HEAD', minval=0, maxval=3)
+        cut = self.unload_cut_macro_for(head)
+        if not cut:
+            logging.info('[multiACE] ACE_CUT_HEAD: head %d has no cutter - '
+                         'skipped' % self._disp(head))
+            return
+        if self.printer.lookup_object('gcode_macro %s' % cut,
+                                      None) is None:
+            self.log_warn('[multiACE] unload_cut_macro %s is not defined - '
+                          'head %d not cut' % (cut, self._disp(head)))
+            return
+        if self._job_active_head() != head:
+            logging.info('[multiACE] ACE_CUT_HEAD: head %d is not the '
+                         'active head - skipped' % self._disp(head))
+            return
+        if not self._head_is_loaded(head):
+            logging.info('[multiACE] ACE_CUT_HEAD: head %d is empty - '
+                         'skipped' % self._disp(head))
+            return
+        if self.head_was_cut(head):
+            return
+        logging.info('[multiACE] head %d: cut via %s before it parks'
+                     % (self._disp(head), cut))
+        with self._object_exclusion_suspended('ACE_CUT_HEAD'):
+            self.gcode.run_script_from_command(
+                'SAVE_GCODE_STATE NAME=multiace_cut\n'
+                '%s HEAD=%d\n'
+                'RESTORE_GCODE_STATE NAME=multiace_cut\n' % (cut, head))
+        self._cut_heads_done.add(head)
+
+    def head_was_cut(self, head):
+        """True after ACE_CUT_HEAD cut this head's strand and no load has
+        run since: an unload skips the tip forming."""
+        return head in getattr(self, '_cut_heads_done', ())
+
+    def forget_head_cut(self, head):
+        done = getattr(self, '_cut_heads_done', None)
+        if done is not None:
+            done.discard(head)
+
     def unload_cut_macro_for(self, head):
         """The cut macro for this head, or '' when it has no cutter (no
         macro set, or the head is not in unload_cut_heads)."""
@@ -20062,6 +20703,12 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
 
     def _run_tipform(self, head, temp, soft, nozzle_diameter):
         self._check_calibration_unload_cancel()
+        if self.head_was_cut(head):
+            # Cut before it parked (ACE_CUT_HEAD): nothing to form, the
+            # retract loop pulls the cut strand back.
+            logging.info('[multiACE] head %d: already cut - no tip forming'
+                         % self._disp(head))
+            return
         cut = self.unload_cut_macro_for(head)
         if cut:
             # A cutter replaces the tip forming entirely; the macro owns
@@ -20335,6 +20982,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
     def cmd_ACE_LOAD_HEAD(self, gcmd):
         # Wrapper: mark the head as loading for the whole command, so the
         # print-start cleanup (fired by a RESUME mid-load) leaves it alone.
+        self._await_startup('ACE_LOAD_HEAD')
         try:
             head = int(gcmd.get('HEAD', '-1'))
         except (TypeError, ValueError):
@@ -20347,6 +20995,8 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
         # (no slot to retract) is obsolete from here on.
         if hasattr(self, '_unload_no_mapping'):
             self._unload_no_mapping.pop(head, None)
+        # A new strand: the cut of the last one is over.
+        self.forget_head_cut(head)
         try:
             with self._object_exclusion_suspended('ACE_LOAD_HEAD'):
                 return self._cmd_ACE_LOAD_HEAD_body(gcmd)
@@ -20744,6 +21394,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
         'Usage: ACE_UNLOAD_HEAD HEAD=0 [RETRACT_LENGTH=<mm>] '
         '[KEEP_HEAT=<temp>] [CALIBRATION_PREPARE=1 ACE=0 SLOT=0]')
     def cmd_ACE_UNLOAD_HEAD(self, gcmd):
+        self._await_startup('ACE_UNLOAD_HEAD')
         with self._object_exclusion_suspended('ACE_UNLOAD_HEAD'):
             return self._cmd_ACE_UNLOAD_HEAD_body(gcmd)
 
@@ -21771,6 +22422,25 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                          '(n-4)%4, 0-based; T4..T31 do the same)')
     def cmd_ACE_TOOL(self, gcmd):
         self._run_virtual_tool(gcmd, gcmd.get_int('TOOL'))
+
+    def _register_virtual_tools(self):
+        """T4..T<VIRTUAL_TOOL_MAX> for slicer files with more filaments than
+        heads. A name another section already holds (stock macros) is left
+        to it; the stock path is routed through SWITCH_OF_EXTENDED_EXTRUDER."""
+        taken = []
+        for vt in range(4, VIRTUAL_TOOL_MAX + 1):
+            try:
+                self.gcode.register_command(
+                    'T%d' % vt, self.cmd_ACE_TOOL_virtual,
+                    desc='[multiACE] virtual tool %d = MMU %d / Slot %d'
+                         % ((vt,) + tuple(
+                             x + 1 for x in virtual_tool_slot(vt))))
+            except Exception:
+                taken.append(vt)
+        if taken:
+            logging.info('[multiACE] T%d..T%d already defined (stock macros), '
+                         'routed via SWITCH_OF_EXTENDED_EXTRUDER'
+                         % (taken[0], taken[-1]))
 
     def cmd_ACE_TOOL_virtual(self, gcmd):
         try:
@@ -23964,6 +24634,12 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             'pa_sync': bool(getattr(self, 'pa_sync', True)),
             'remember_filament': bool(getattr(self, '_remember_filament',
                                               False)),
+            # Heads with a filament cutter ([ace] unload_cut_macro): the
+            # preflight cuts them before a background swap parks them.
+            'cut_heads': [h for h in range(4)
+                          if self.unload_cut_macro_for(h)],
+            # Slots locked against eject, '<ace>_<slot>' (0-based).
+            'eject_lock': sorted(getattr(self, '_eject_lock', {}) or {}),
             # RC522 tag read/write available on at least one unit (ACE2-Open
             # firmware); gates the web tag settings.
             'rc522': self._any_open_fw(),

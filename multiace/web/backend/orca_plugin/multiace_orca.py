@@ -4,7 +4,7 @@
 # [tool.orcaslicer.plugin]
 # name = "multiACE+"
 # description = "Preview. Assign slicer colours to the spools loaded in multiACE+ before a print is sent to a Snapmaker U1. Needs multiACE+ 1.94 or newer on the printer."
-# version = "1.95.74"
+# version = "1.97.1"
 # author = "decay71"
 # ///
 # SPDX-License-Identifier: GPL-3.0-only
@@ -44,7 +44,7 @@ try:
 except ImportError:      # imported outside OrcaSlicer (tests)
     orca = None
 
-VERSION = "1.95.74"
+VERSION = "1.97.1"
 PROCESSED_MARKER = b"; multiACE processed:"
 SEND_NAME = "multiACE+ - assign and send"
 OLD_SEND_NAME = "multiACE - assign and send"      # before 1.95.60
@@ -321,6 +321,22 @@ class Printer:
     def set_options(self, options):
         return self.post_json("/api/orca/options", options)
 
+    def send_prefs(self):
+        """Remembered send-window choices the printer keeps for the web
+        and the plugin alike. None when its multiACE has no such store."""
+        try:
+            got = self.get_json("/api/send-prefs")
+        except PrinterError:
+            return None
+        return got if isinstance(got, dict) else None
+
+    def save_send_prefs(self, prefs):
+        """Store the choices; a failure only costs the remembered values."""
+        try:
+            self.post_json("/api/send-prefs", prefs)
+        except PrinterError:
+            pass
+
     def start(self, body):
         return self.post_json("/api/preflight/print", body)
 
@@ -339,11 +355,15 @@ def _mat(value):
     return str(value or "").strip().lower()
 
 
-def build_view(report):
+def build_view(report, unset=None):
     """What the window shows, from the printer's preflight report.
 
     rows: one per slicer colour, each with its selectable targets (same
-    material only) and the printer's proposal as the default."""
+    material only) and the printer's proposal as the default.
+    unset: "a_s" keys of occupied slots without a known material (the
+    tiles show them as "occupied, not set", never as empty)."""
+    if unset is None:
+        unset = _slot_keys(report.get("unset_slots"))
     head = bool(report.get("head_mode"))
     if head:
         targets = [dict(t) for t in report.get("targets") or []]
@@ -357,7 +377,8 @@ def build_view(report):
                 "id": "slot-%d-%d" % (s["ace"], s["slot"]), "kind": "ace",
                 "ace": s["ace"], "slot": s["slot"], "head": s["slot"],
                 "material": s.get("material") or "",
-                "color": s.get("color") or "", "name": s.get("name") or ""})
+                "color": s.get("color") or "", "name": s.get("name") or "",
+                "subtype": s.get("subtype") or ""})
         plan = (report.get("plans") or {}).get("slicer") or {}
         default = {}
         for m in plan.get("mapping") or []:
@@ -397,7 +418,11 @@ def build_view(report):
         for key in PLAN_KEYS:
             p = (report.get("plans_reorder") or {}).get(key)
             pick = _plan_choice(p, by_t)
-            if pick is not None:
+            if pick is None:
+                off = _off_card(key, p, "reorder")
+                if off is not None:
+                    plans.append(off)
+            else:
                 card = _plan_card(key, p, pick)
                 card["moves"] = _plan_moves(p, pick, by_t)
                 card["todo"] = [{"tid": pick[int(t)], "t": int(t),
@@ -407,11 +432,14 @@ def build_view(report):
         # MMUs, empty ones included; it prints once the spools lie so
         planned = {x["id"]: x for x in targets}
         for key in PLAN_KEYS:
-            card = _all_scope_card(key, (report.get("plans") or {}).get(key),
-                                   by_t, planned, targets)
+            p = (report.get("plans") or {}).get(key)
+            card = _all_scope_card(key, p, by_t, planned, targets, unset)
+            if card is None:
+                card = _off_card(key, p, "all")
             if card is not None:
                 plans.append(card)
     return {"head_mode": head, "rows": rows, "targets": targets,
+            "unset_slots": sorted(unset),
             "plans": plans if len(plans) > 1 else [],
             "summary": {"swaps": plan.get("swaps"),
                         "bg_ok": bg.get("bg_ok"),
@@ -487,12 +515,24 @@ def _near(a, b, limit=60.0):
     return sum((x - y) ** 2 for x, y in zip(ra, rb)) ** 0.5 <= limit
 
 
-def _all_scope_card(key, plan, by_t, planned, targets):
+def _slot_keys(raw):
+    """{"a_s", ...} from a list of {"ace": a, "slot": s}."""
+    out = set()
+    for e in raw or []:
+        try:
+            out.add("%d_%d" % (int(e["ace"]), int(e["slot"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def _all_scope_card(key, plan, by_t, planned, targets, unset=()):
     """A load proposal ('use all slots') as a plan card, or None. Slots the
     window does not know yet (empty ones) are added to `targets` as
     placeholders. `todo` names every slot that needs a spool first: 'load'
-    for an empty slot, 'swap' for one holding another material or
-    colour."""
+    for an empty slot, 'set' for one holding a spool without a known
+    material (replace it or set its material), 'swap' for one holding
+    another material or colour."""
     if not isinstance(plan, dict) or not plan.get("feasible"):
         return None
     pick, extra = {}, []
@@ -515,6 +555,8 @@ def _all_scope_card(key, plan, by_t, planned, targets):
             ghost = {"id": tid, "kind": "ace", "ace": int(m["ace"]),
                      "slot": int(m["slot"]), "head": m.get("head"),
                      "material": "", "color": "", "name": "", "ghost": True}
+            if "%d_%d" % (ghost["ace"], ghost["slot"]) in unset:
+                ghost["unset"] = True
             planned[tid] = ghost
             targets.append(ghost)
         if m.get("tier") == "copy":
@@ -527,7 +569,8 @@ def _all_scope_card(key, plan, by_t, planned, targets):
     for t, tid in list(pick.items()) + [(e["t"], e["tid"]) for e in extra]:
         x, row = planned[tid], by_t[t]
         if x.get("ghost"):
-            todo.append({"tid": tid, "t": t, "why": "load"})
+            todo.append({"tid": tid, "t": t,
+                         "why": "set" if x.get("unset") else "load"})
         elif (_mat(x.get("material")) != _mat(row.get("material"))
               or not _near(x.get("color"), row.get("hex"))):
             todo.append({"tid": tid, "t": t, "why": "swap"})
@@ -536,6 +579,17 @@ def _all_scope_card(key, plan, by_t, planned, targets):
                  "extra": [{"t": e["t"], "tid": e["tid"]} for e in extra],
                  "moves": sorted({str(e["t"]) for e in todo}, key=int)})
     return card
+
+
+def _off_card(key, plan, scope):
+    """A plan the printer could not make, shown greyed with its reason.
+    None when there is no such plan at all."""
+    if not isinstance(plan, dict) or plan.get("feasible"):
+        return None
+    return {"id": ("all-" if scope == "all" else "") + key + "-off",
+            "key": key, "scope": scope, "off": True, "choice": {},
+            "todo": [], "swaps": None,
+            "reason": str(plan.get("reason") or "")}
 
 
 def _plan_card(key, plan, pick):
@@ -569,6 +623,8 @@ def plan_for_choice(view, choice, plan=None):
     if plan:
         cards = [p for p in cards if p.get("id") == plan] + cards
     for p in cards:
+        if p.get("off"):
+            continue
         if {k: str(p["choice"].get(k) or "") for k in want} == want:
             return p
     return None
@@ -577,11 +633,24 @@ def plan_for_choice(view, choice, plan=None):
 PREF_KEYS = ("bed_mesh", "camera", "flow_cal")
 OPTION_KEYS = ("airprint", "quad", "replenish", "noodle", "clean_bed",
                "led_off")
+SENS_KEYS = ("noodle_sens", "clean_bed_sens")
 
 
-def print_body(report, view, choice, prefs=None, plan=None):
+def wanted_options(options):
+    """The printer settings from the window: on/off switches as bools,
+    detection sensitivities as 'high'/'low'."""
+    out = {k: bool(v) for k, v in (options or {}).items()
+           if k in OPTION_KEYS}
+    out.update({k: v for k, v in (options or {}).items()
+                if k in SENS_KEYS and v in ("high", "low")})
+    return out
+
+
+def print_body(report, view, choice, prefs=None, plan=None, eject=None):
     """The /api/preflight/print body for the chosen {t: target_id}.
     prefs: the per-print switches (bed mesh, timelapse, flow calibration).
+    eject: after the print, ["a_s", ...] slots to wind out, ["all"] every
+    unlocked spool, or ["unload"] the heads only.
     plan: the id of the plan card the window showed; a load proposal
     ('use all slots') that was not edited prints as that plan, so the
     printer places its copies and checks the spools itself."""
@@ -589,6 +658,10 @@ def print_body(report, view, choice, prefs=None, plan=None):
     for key in PREF_KEYS:
         if (prefs or {}).get(key):
             body[key] = True
+    ej = [str(k) for k in (eject or []) if isinstance(k, str)
+          and re.match(r"^(\d+_\d+|unload|all)$", k)]
+    if ej:
+        body["eject"] = ej
     card = plan_for_choice(view, choice, plan) if plan else None
     if card is not None and card.get("id") == plan \
             and card.get("scope") == "all" and view["head_mode"]:
@@ -628,12 +701,11 @@ def print_body(report, view, choice, prefs=None, plan=None):
 
 def rewrite_into(printer, report, view, choice, gcode_path,
                  progress=None, cancelled=None, sleep=time.sleep,
-                 prefs=None, options=None, plan=None):
+                 prefs=None, options=None, plan=None, eject=None):
     """Have the printer rewrite the file and put the result at gcode_path.
     options: printer settings from the window, applied first."""
-    body = print_body(report, view, choice, prefs, plan)
-    wanted = {k: bool(v) for k, v in (options or {}).items()
-              if k in OPTION_KEYS}
+    body = print_body(report, view, choice, prefs, plan, eject)
+    wanted = wanted_options(options)
     if wanted:
         printer.set_options(wanted)
     job = printer.start(body)["job_id"]
@@ -714,7 +786,18 @@ class LocalEngine:
         self.live_slots = live.get("live_slots") or []
         self.head_ctx = live.get("head_ctx") or {"mode": "multi"}
         self.cost_params = live.get("cost_params") or {}
+        self._take_eject(live)
         return json.dumps([self.live_slots, self.head_ctx], sort_keys=True)
+
+    def _take_eject(self, live):
+        """The slots "eject all after the print" winds out, as the printer
+        counts them (occupied, not eject-locked); None from a printer
+        that does not send the list (before the eject lock)."""
+        raw = live.get("eject_slots")
+        self.eject_slots = (None if not isinstance(raw, list) else
+                            [str(k) for k in raw if isinstance(k, str)])
+        self.eject_lock = [str(k) for k in (live.get("eject_lock") or [])
+                           if isinstance(k, str)]
 
     def changed(self, printer):
         """True when the loaded spools or the heads changed on the printer
@@ -724,6 +807,7 @@ class LocalEngine:
                           live.get("head_ctx") or {"mode": "multi"}],
                          sort_keys=True)
         if sig == self.sig:
+            self._take_eject(live)
             return False
         self.sig = self._take(live)
         self.capture = {}
@@ -803,6 +887,25 @@ class LocalEngine:
                 other = tmp_b if final == tmp_a else tmp_a
                 self.core.prepend_print_prefs(final, other, *prefs)
                 final = other
+            if body.get("eject"):
+                unload = "unload" in body["eject"]
+                if not hasattr(self.core, "append_eject") or (
+                        unload and not hasattr(self.core,
+                                               "eject_wants_unload")):
+                    raise PrinterError("this multiACE cannot unload or eject "
+                                       "after the print, update it first")
+                other = tmp_b if final == tmp_a else tmp_a
+                if unload:
+                    self.core.append_eject(final, other, [], True)
+                elif "all" in body["eject"]:
+                    if not hasattr(self.core, "eject_wants_all"):
+                        raise PrinterError("this multiACE cannot eject all "
+                                           "after the print, update it first")
+                    self.core.append_eject(final, other, [], False, True)
+                else:
+                    self.core.append_eject(
+                        final, other, self.core.eject_slots(body["eject"]))
+                final = other
             with open(final, "rb") as fh:
                 if PROCESSED_MARKER not in fh.read(1 << 20):
                     raise PrinterError("the file came out unprocessed")
@@ -829,12 +932,11 @@ def make_engine(printer):
 
 def rewrite_local(engine, printer, report, view, choice, gcode_path,
                   progress=None, prefs=None, options=None, cancelled=None,
-                  plan=None):
+                  plan=None, eject=None):
     """rewrite_into, computed here. The settings and the per-print
     switches still go to the printer."""
-    body = print_body(report, view, choice, prefs, plan)
-    wanted = {k: bool(v) for k, v in (options or {}).items()
-              if k in OPTION_KEYS}
+    body = print_body(report, view, choice, prefs, plan, eject)
+    wanted = wanted_options(options)
     if wanted:
         printer.set_options(wanted)
     try:
@@ -858,13 +960,12 @@ def is_default_choice(view, choice):
 
 def queue_local(engine, printer, report, view, choice, gcode_path, name,
                 progress=None, prefs=None, options=None, cancelled=None,
-                plan=None):
+                plan=None, eject=None):
     """Rewrite the file here and stage it in the printer's print queue.
     The per-print switches travel in the file's marker; the queue applies
     them when the entry is started."""
-    body = print_body(report, view, choice, prefs, plan)
-    wanted = {k: bool(v) for k, v in (options or {}).items()
-              if k in OPTION_KEYS}
+    body = print_body(report, view, choice, prefs, plan, eject)
+    wanted = wanted_options(options)
     if wanted:
         printer.set_options(wanted)
     try:
@@ -901,6 +1002,83 @@ THUMB_RE = re.compile(
     r"(?:_PNG)? end", re.S | re.M)
 
 
+_SETTINGS_ID_RE = re.compile(rb"^;\s*filament_settings_id\s*=\s*(.*)$",
+                             re.MULTILINE)
+_SUBS_CACHE = {}
+
+
+def _split_ids(raw):
+    """'"A";"B C"' or 'A;B' -> ['A', 'B C']."""
+    out = []
+    for part in re.findall(r'"([^"]*)"|([^;]+)', raw):
+        name = (part[0] or part[1]).strip()
+        if part[0] or name:
+            out.append(name)
+    return out
+
+
+# The same comparable sub-type as the printer's matcher (post-processor
+# subtype_key): vendor and place in the name do not matter, basic/generic
+# count as none.
+SUBTYPE_KEYWORDS = ("support", "matte", "silk", "cf", "gf", "metal", "marble",
+                    "wood", "glow", "translucent", "sparkle", "galaxy",
+                    "tough", "rapid", "lite", "aero", "hf")
+_SUBTYPE_NONE = ("generic", "basic", "none", "for", "default")
+
+
+def sub_key(text, material=None, profile=False):
+    s = str(text or "").split("@")[0].strip().lower()
+    toks = [x for x in re.split(r"[^a-z0-9+]+", s) if x]
+    for k in SUBTYPE_KEYWORDS:
+        if k in toks:
+            return k
+    mat = {x for x in re.split(r"[^a-z0-9+]+",
+                                str(material or "").lower()) if x}
+    if profile and toks:
+        idx = [i for i, x in enumerate(toks) if x in mat]
+        toks = toks[idx[0] + 1:] if idx else toks[1:]
+    return " ".join(x for x in toks if x not in mat and x not in _SUBTYPE_NONE)
+
+
+def _profile_sub(name, material):
+    """The words after the material in a filament profile name, without
+    the printer suffix: 'Generic PLA Support @U1' -> 'Support'."""
+    base = name.split("@")[0].strip()
+    words = base.split()
+    mat = (material or "").strip().upper()
+    for i, w in enumerate(words):
+        if mat and w.upper() == mat:
+            return " ".join(words[i + 1:])
+    return ""
+
+
+def slicer_profiles(gcode_path, tail=2 << 20, head=1 << 20):
+    """The slicer's filament profile names per filament, from the
+    filament_settings_id line (config block at the end, some slicers put
+    it in the header). [] when the file has none."""
+    try:
+        st = os.stat(gcode_path)
+        key = (gcode_path, st.st_mtime, st.st_size)
+        if key in _SUBS_CACHE:
+            return _SUBS_CACHE[key]
+        with open(gcode_path, "rb") as fh:
+            chunks = [fh.read(head)]
+            if st.st_size > head:
+                fh.seek(max(head, st.st_size - tail))
+                chunks.append(fh.read())
+    except OSError:
+        return []
+    names = []
+    for chunk in reversed(chunks):
+        m = _SETTINGS_ID_RE.search(chunk)
+        if m:
+            names = _split_ids(m.group(1).decode("utf-8", "replace").strip())
+            break
+    _SUBS_CACHE.clear()
+    _SUBS_CACHE[key] = names
+    return names
+
+
 def extract_thumbnail(gcode_path, limit=4 << 20):
     """The largest PNG preview the slicer embedded in the file head, as a
     data URL, or ''."""
@@ -933,6 +1111,224 @@ def already_processed(path):
 
 # --- window ----------------------------------------------------------------
 
+POP_HTML = r"""<!doctype html>
+<html><head><meta charset="utf-8"><style>
+:root{color-scheme:dark}
+html,body{margin:0;padding:0;height:100%;background:#000 !important;color:#8a9497;font:12px system-ui,sans-serif;overflow:hidden}
+#tabs{position:absolute;top:0;left:0;right:0;height:34px;display:flex;gap:6px;align-items:center;padding:0 8px;background:#0b0d0e;border-bottom:1px solid #22282b}
+#tabs button{padding:4px 12px;border:1px solid #2c3437;background:#0b0d0e;color:#e4e8e9;font:inherit;cursor:pointer}
+#tabs button.on{border-color:#15bdc6;color:#15bdc6}
+#tabs[hidden]{display:none}
+#tabs .sp{flex:1}
+#lt{display:flex;align-items:center;gap:6px;color:#e4e8e9;cursor:pointer}
+#lt[hidden]{display:none}
+#lt input{display:none}
+#lt i{width:30px;height:18px;border-radius:9px;background:#2c3437;position:relative}
+#lt i::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#e4e8e9;transition:left .15s}
+#lt input:checked + i{background:#15bdc6}
+#lt input:checked + i::after{left:14px;background:#001619}
+#box{position:absolute;inset:34px 0 0 0;background:#000}
+#tabs[hidden] + #box{top:0}
+#img,#fr{position:absolute;inset:0;width:100%;height:100%;border:0;display:block}
+#img{object-fit:contain;user-select:none;touch-action:none;background:#000}
+#img.touch{cursor:pointer}
+#img[hidden],#fr[hidden]{display:none}
+#msg{position:absolute;left:0;right:0;bottom:8px;text-align:center;pointer-events:none}
+</style></head><body>
+<div id="tabs" hidden><span id="tb"></span><span class="sp"></span><label id="lt" hidden><input type="checkbox" id="ltin"><i></i><span id="lttx"></span></label></div><div id="box"><img id="img" alt="" draggable="false" hidden><iframe id="fr" hidden></iframe><div id="msg"></div></div>
+<script>
+const $ = id => document.getElementById(id), DE = (navigator.language || "").toLowerCase().startsWith("de");
+let kind = "", cam = "", down = false, srcs = [], light = null;
+function tabs(){ $("tabs").hidden = srcs.length < 2 && !(kind === "cam" && light != null);
+  $("lt").hidden = !(kind === "cam" && light != null); $("ltin").checked = light > 0; $("lttx").textContent = DE ? "Licht" : "Light";
+  $("tb").innerHTML = srcs.map((x, i) => '<button type="button" data-i="' + i + '"' + (x.kind === kind && (x.cam || "") === cam ? ' class="on"' : "") + ">" + String(x.label || x.kind).replace(/[&<>"]/g, c => "&#" + c.charCodeAt(0) + ";") + "</button>").join("");
+  document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { const x = srcs[+b.dataset.i]; if (x) window.orca.postMessage({action:"source", kind: x.kind, cam: x.cam || ""}); }); }
+let sz = 0;
+window.addEventListener("resize", () => { clearTimeout(sz); sz = setTimeout(() => window.orca.postMessage({action:"size", w: window.innerWidth, h: window.innerHeight}), 400); });
+window.orca.onMessage(m => {
+  if (!m || typeof m !== "object") return;
+  if (m.type === "setup") {
+    kind = m.kind; cam = m.cam || ""; if (m.sources) srcs = m.sources; if ("light" in m) light = m.light; tabs();
+    $("img").removeAttribute("src"); $("fr").src = "about:blank";
+    const panel = kind === "panel";
+    $("fr").hidden = !panel; $("img").hidden = panel; $("img").className = kind === "screen" ? "touch" : "";
+    $("msg").textContent = panel ? "" : (DE ? "Warte auf Bild ..." : "Waiting for a picture ...");
+    if (panel) { const dark = !(window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches);
+      $("fr").src = m.panel + (m.panel.includes("?") ? "&" : "?") + "theme=" + (dark ? "dark" : "light"); }
+  } else if (m.type === "light") {
+    $("ltin").disabled = false;
+    if (m.error) { $("ltin").checked = light > 0; $("msg").textContent = m.error; return; }
+    light = m.value; $("ltin").checked = light > 0;
+  } else if (m.type === "frame" && m.kind === kind && (m.cam || "") === cam) {
+    if (m.error) { $("msg").textContent = (DE ? "Kein Bild: " : "No picture: ") + m.error; return; }
+    $("img").src = m.data; $("msg").textContent = "";
+  }
+});
+function point(a, ev){
+  if (kind !== "screen") return;
+  const im = $("img"), r = im.getBoundingClientRect();
+  if (!im.naturalWidth || !r.width) return;
+  ev.preventDefault();
+  const k = Math.min(r.width / im.naturalWidth, r.height / im.naturalHeight);
+  const x = (ev.clientX - r.left - (r.width - im.naturalWidth * k) / 2) / k;
+  const y = (ev.clientY - r.top - (r.height - im.naturalHeight * k) / 2) / k;
+  if (x < 0 || y < 0 || x > im.naturalWidth || y > im.naturalHeight) return;
+  window.orca.postMessage({action:"touch", a, x: Math.round(x), y: Math.round(y)});
+}
+$("img").addEventListener("pointerdown", e => { down = true; try { $("img").setPointerCapture(e.pointerId); } catch (x) {} point("down", e); });
+$("img").addEventListener("pointermove", e => { if (down) point("move", e); });
+["pointerup", "pointercancel"].forEach(n => $("img").addEventListener(n, e => { if (down) { down = false; point("up", e); } }));
+$("ltin").onchange = () => { $("ltin").disabled = true; window.orca.postMessage({action:"light", on: $("ltin").checked}); };
+window.orca.postMessage({action:"ready"});
+</script></body></html>
+"""
+
+POP_SIZE = (896, 538)             # 16:9 picture (896x504) + the source tabs,
+                                  # when the display's size is not known
+POP_TABS_H = 34
+POP_TITLE_H = 30                  # the window's title bar eats this much height
+_pop_size = {}
+
+
+def image_size(data):
+    """(width, height) of a PNG or JPEG, None when it cannot be read."""
+    try:
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            return (int.from_bytes(data[16:20], "big"),
+                    int.from_bytes(data[20:24], "big"))
+        if data[:2] == b"\xff\xd8":
+            i = 2
+            while i + 9 < len(data):
+                if data[i] != 0xFF:
+                    i += 1
+                    continue
+                mark = data[i + 1]
+                if mark in (0xC0, 0xC1, 0xC2):
+                    return (int.from_bytes(data[i + 7:i + 9], "big"),
+                            int.from_bytes(data[i + 5:i + 7], "big"))
+                i += 2 + int.from_bytes(data[i + 2:i + 4], "big")
+    except Exception:
+        pass
+    return None
+
+
+def pop_start_size(printer):
+    """Start size of the extra window: the size it was left at, else the
+    touchscreen picture scaled to a usable size, else 16:9."""
+    if _pop_size.get("wh"):
+        return _pop_size["wh"]
+    wh = _pop_size.get("screen")
+    if wh is None:
+        try:
+            data = printer.screen_frame()[0]
+            wh = image_size(data) if data else None
+        except Exception:
+            wh = None
+        _pop_size["screen"] = wh or ()
+    if not wh:
+        return POP_SIZE
+    w, h = wh
+    if w < 100 or h < 100:
+        return POP_SIZE
+    k = min(900.0 / w, 600.0 / h)
+    # the height given includes the title bar: narrow the window by as
+    # much, so the picture fills it edge to edge
+    return (int(round((h * k - POP_TITLE_H) * w / h)),
+            int(round(h * k)) + POP_TABS_H)
+
+
+class PopOut:
+    """One extra, non-modal window beside the send window that shows the
+    touchscreen, a camera or the compact multiACE view. Its clicks go into
+    the send window's queue; frames come from a feed of its own."""
+
+    def __init__(self, ui, printer, inbox):
+        self.ui, self.printer, self.inbox = ui, printer, inbox
+        self.win = None
+        self.want = None
+        self.feed = LiveFeed(printer, self._post)
+
+    @staticmethod
+    def possible(ui):
+        return getattr(ui, "WINDOW_MODELESS", None) is not None
+
+    def _post(self, m):
+        w = self.win
+        if w is not None:
+            w.post(m)
+
+    KINDS = ("screen", "cam", "panel")
+
+    def open(self, kind, cam, title, panel_url, sources=None, light=None):
+        if kind not in self.KINDS or not self.possible(self.ui):
+            return False
+        if self.win is not None and self.want is not None:
+            self.switch(kind, cam)        # already open: show the new source
+            return True
+        self.close()
+        self.want = {"type": "setup", "kind": kind, "cam": cam or "",
+                     "panel": panel_url or "", "light": light,
+                     "sources": [{"kind": str(x.get("kind") or ""),
+                                  "cam": str(x.get("cam") or ""),
+                                  "label": str(x.get("label") or "")}
+                                 for x in (sources or [])
+                                 if isinstance(x, dict)]}
+        width, height = pop_start_size(self.printer)
+        box = {}
+
+        def on_message(msg):
+            if not isinstance(msg, dict) or box.get("win") is not self.win:
+                return
+            self.inbox.put(dict(msg, src="pop"))
+
+        def on_close():
+            if box.get("win") is self.win:
+                self.inbox.put({"action": "closed", "src": "pop"})
+
+        box["win"] = self.win = self.ui.create_window(
+            html=POP_HTML, title=title, width=width, height=height,
+            on_message=on_message, on_close=on_close,
+            style=self.ui.WINDOW_MODELESS)
+        return True
+
+    def ready(self):
+        """The page is up: hand it what to show and start its frames."""
+        if self.win is None or self.want is None:
+            return
+        self.win.post(self.want)
+        self.feed.show(self.want["kind"], self.want["cam"])
+
+    def switch(self, kind, cam):
+        """The window's own source choice."""
+        if self.win is None or self.want is None or kind not in self.KINDS:
+            return
+        self.want = dict(self.want, kind=kind, cam=cam or "")
+        self.ready()
+
+    @staticmethod
+    def remember(w, h):
+        try:
+            w, h = int(w), int(h)
+        except (TypeError, ValueError):
+            return
+        if 240 <= w <= 4000 and 180 <= h <= 3000:
+            _pop_size["wh"] = (w, h)
+
+    def closed(self):
+        self.feed.close()
+        self.feed = LiveFeed(self.printer, self._post)
+        self.win, self.want = None, None
+
+    def close(self):
+        w = self.win
+        self.closed()
+        if w is not None:
+            try:
+                w.close()
+            except Exception:
+                pass
+
+
 WINDOW_HTML = r"""<!doctype html>
 <html><head><meta charset="utf-8">
 <style>
@@ -955,12 +1351,17 @@ main{flex:1;overflow:auto;padding:12px 18px}
 .cols{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(168px,1fr))}
 .col{display:flex;align-items:center;gap:8px;padding:5px 12px 5px 5px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:1px solid var(--line);border-radius:18px;background:var(--card);cursor:pointer;color:var(--fg);font:inherit;font-weight:400}
 .plans{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
-.pl{display:flex;align-items:baseline;gap:8px;padding:6px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);cursor:pointer;color:var(--fg);font:inherit;font-weight:600}
+.pl{display:flex;align-items:baseline;gap:6px;padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);cursor:pointer;color:var(--fg);font:inherit;font-weight:600}
 .pl small{color:var(--mut);font-weight:400}
+.pl.off{opacity:.45;cursor:default;font-weight:400}
+.pl.rf{margin-left:auto;color:var(--acc);border-color:var(--acc)}
 .pl.on{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc);color:var(--acc)}
 .col.sel{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
 .col.todo{border-style:dashed;border-color:var(--warn)}
 .col small{color:var(--mut);margin-left:auto}
+.ct{display:flex;flex-direction:column;align-items:flex-start;text-align:left;min-width:0;line-height:1.2}
+.ct>span,.ct>i{overflow:hidden;text-overflow:ellipsis}
+.ct>i{font-style:normal;font-size:11px;color:var(--mut)}
 .dot{width:22px;height:22px;border-radius:50%;border:1px solid var(--ctl);display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;flex:none}
 .top{display:flex;gap:14px;align-items:flex-start}
 .tl{flex:1;min-width:0}
@@ -968,12 +1369,17 @@ main{flex:1;overflow:auto;padding:12px 18px}
 #thumb{width:150px;height:150px;display:block;background:var(--card);border:1px solid var(--line);cursor:zoom-in}
 .tb.big #thumb{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(82vw,82vh);height:min(82vw,82vh);z-index:50;cursor:zoom-out;box-shadow:0 0 0 100vmax rgba(0,0,0,.72)}
 #tnote{position:absolute;top:4px;right:4px;width:18px;height:18px;border-radius:50%;background:var(--warn);color:#000;font-size:12px;font-weight:700;line-height:18px;text-align:center;cursor:pointer}
+body.recalc #plans,body.recalc #cols,body.recalc #mmus{opacity:.5;pointer-events:none;transition:opacity .15s}
+.prog.spin i{width:30% !important;animation:pspin 1.1s ease-in-out infinite}
+@keyframes pspin{0%{margin-left:-30%}100%{margin-left:100%}}
 .mmus{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .mmu{border:1px solid var(--line);background:var(--card)}
 .mh{display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid var(--line);font-weight:600}
 .mh i{width:8px;height:8px;background:var(--acc);display:block}
 .slots{display:grid;grid-template-columns:repeat(4,1fr)}
 .slot{position:relative;border:0;border-radius:0;border-right:1px solid var(--line);padding:0 0 6px;background:var(--card);color:var(--fg);font:inherit;text-align:left;cursor:pointer;min-width:0}
+.ejl{position:absolute;right:6px;bottom:4px;font-size:15px;line-height:18px;width:18px;text-align:center;color:var(--mut)}
+.ejl::after{content:"";position:absolute;left:1px;right:1px;top:50%;border-top:2px solid #c62828;transform:rotate(-40deg)}
 .slot:last-child{border-right:0}
 .slot.dim{opacity:.32;cursor:default}
 .slot.none{cursor:default}
@@ -993,8 +1399,11 @@ main{flex:1;overflow:auto;padding:12px 18px}
 .scope{display:inline-flex;margin-right:8px}
 .sc{padding:6px 12px;border:1px solid var(--line);background:var(--card);color:var(--mut);font:inherit;cursor:pointer}
 .sc+.sc{border-left:0}
+.plans .prow{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.plans label.kl{border:0;background:none;padding:0 6px;font-weight:400}
 .sc.on{color:var(--fg);background:var(--sel);border-color:var(--acc)}
 .tags .cp{color:var(--acc);font-weight:700;font-size:12px;margin-left:2px}
+.sw{color:var(--warn);font-size:13px;font-weight:400}
 .wn{position:absolute;right:6px;top:22px;color:var(--warn);font-size:15px}
 .mat{padding:5px 8px 0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .w{padding:0 8px;color:var(--mut);font-size:12px;display:flex;justify-content:space-between;gap:4px}
@@ -1005,6 +1414,7 @@ main{flex:1;overflow:auto;padding:12px 18px}
 label.opt{display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);padding:6px 8px;cursor:pointer;user-select:none;min-width:0}
 label.opt input{position:absolute;opacity:0;pointer-events:none}
 label.opt span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+label.opt b.hl{margin-left:auto;flex:none;min-width:20px;padding:0 5px;border:1px solid var(--line);border-radius:9px;font-size:11px;line-height:16px;text-align:center;color:var(--fg);cursor:pointer}
 .tg{width:30px;height:18px;border-radius:9px;background:var(--ctl);position:relative;flex:none;transition:background .15s}
 .tg::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--fg);transition:left .15s}
 label.opt input:checked + .tg{background:var(--acc)}
@@ -1039,8 +1449,8 @@ button.b:disabled{opacity:.45;cursor:default}
 </style></head><body>
 <header><div class="logo">m<span>U</span>lt<span>1</span>ACE<span>+</span></div><div id="file"></div><div class="sum" id="sum"></div></header>
 <main>
- <div class="top"><div class="tl">
  <div class="plans" id="plans" hidden></div>
+ <div class="top"><div class="tl">
  <div class="sec" id="h0"></div>
  <div class="cols" id="cols"></div>
  </div><div class="tb"><canvas id="thumb" width="300" height="300" hidden></canvas><div id="tnote" hidden></div></div></div>
@@ -1070,17 +1480,19 @@ const T = DE ? {
   h2:"Für diesen Druck", h3:"Druckereinstellungen (bleiben gespeichert)",
   go:"Übernehmen und senden", cancel:"Abbrechen", pre:"Im Preflight öffnen", queue:"In die Warteschlange",
   load:"Datei wird gelesen ...", work:"Datei wird vorbereitet", stop:"Wird abgebrochen ...",
-  inbox:"Datei wird an den Preflight übergeben ...", head:"Kopf", feeder:"Feeder", empty:"leer",
+  inbox:"Datei wird an den Preflight übergeben ...", head:"Kopf", feeder:"Feeder", empty:"leer", unset:"nicht gesetzt", sethere:"Spule für Farbe {n} hier einlegen oder Material setzen",
   llight:"Licht", look:"Drucker ansehen", lscreen:"Display", lcam:"Kamera", lpanel:"multiACE mini", lwait:"Warte auf Bild ...", lerr:"Kein Bild",
   mv:"umlegen", mvhere:"Farbe {n} hierher umlegen", ld:"einlegen", ldhere:"Spule für Farbe {n} hier einlegen", copy:"zweite Spule",
-  sc_reorder:"Nur umsortieren", sc_all:"Alle Slots nutzen",
+  sc_reorder:"Nur umsortieren", sc_all:"Alle Slots nutzen", recalc:"Pläne werden neu berechnet ...", notpossible:"nicht möglich", off_layer:"Keine Aufteilung, bei der jeder Kopf pro Schicht nur eine Farbe druckt.", off_loaded:"Passt nicht auf die geladenen Spulen. Mit \u201eAlle Slots nutzen\u201c schlägt der Plan vor, welche Spule wohin gehört.", off_many:"Zu viele Farben für die Köpfe und Slots.", keeplock:"Gesperrte Spulen nicht bewegen", keeplock_tip:"Spulen mit Eject-Sperre bleiben, wo sie sind: kein Plan legt sie um oder etwas anderes in ihren Slot.", subwarn:"Untertyp passt nicht: Slicer {a}, Spule {b}", rf:"Neu berechnen", rftip:"Die Spulen haben sich geändert. Der gewählte Plan bleibt stehen, bis du neu berechnest.",
   ldask:"Dieser Plan braucht noch {n} Spule(n) an anderer Stelle, siehe ⇄. Erst einlegen, das Fenster sieht es von selbst. Nochmal klicken sendet trotzdem, der Drucker lehnt dann ab, solange Spulen fehlen.",
   mvask:"Dieser Plan braucht noch {n} umgelegte Spule(n), siehe ⇄. Erst umlegen und neu senden. Nochmal klicken druckt mit den Spulen, wie sie jetzt liegen.",
   needs:"braucht", has:"Spule hat noch", todo:"Noch nicht zugeordnet: Farbe", nofit:"keine passende Spule geladen",
   colors:"Farben", swaps:"Wechsel", bg:"BG-Swaps", time:"mit Wechseln", fil:"Filament",
   bed_mesh:"Bed-Mesh", camera:"Timelapse", flow_cal:"Flow-Kalibrierung",
+  ejall:"Am Ende alle auswerfen", unl:"Am Ende entladen", ejlock:"Eject-Sperre: wird nicht ausgeworfen",
   airprint:"Air-Print", quad:"Quad Replenish", replenish:"Stock-Replenish",
   noodle:"Spaghetti-Erkennung", clean_bed:"Fremdkörper auf dem Bett", led_off:"Licht aus am Ende",
+  sens_high:"Empfindlichkeit hoch (klicken für niedrig)", sens_low:"Empfindlichkeit niedrig (klicken für hoch)",
   twin:"Filament {n}: gleiche Farbe, im Bild nicht zu trennen"
 } : {
   pl_loaded:"As loaded", pl_optimize:"Optimize", pl_layer:"Layer", pl_color:"Color",
@@ -1088,40 +1500,64 @@ const T = DE ? {
   h2:"For this print", h3:"Printer settings (stay saved)",
   go:"Apply and send", cancel:"Cancel", pre:"Open in preflight", queue:"Add to queue",
   load:"Reading the file ...", work:"Preparing the file", stop:"Cancelling ...",
-  inbox:"Handing the file to the preflight ...", head:"Head", feeder:"Feeder", empty:"empty",
+  inbox:"Handing the file to the preflight ...", head:"Head", feeder:"Feeder", empty:"empty", unset:"not set", sethere:"load a spool for colour {n} here or set its material",
   llight:"Light", look:"Look at the printer", lscreen:"Display", lcam:"Camera", lpanel:"multiACE mini", lwait:"Waiting for a picture ...", lerr:"No picture",
   mv:"to move", mvhere:"move colour {n} here", ld:"to load", ldhere:"load a spool for colour {n} here", copy:"second spool",
-  sc_reorder:"Only reorder", sc_all:"Use all slots",
+  sc_reorder:"Only reorder", sc_all:"Use all slots", recalc:"Recalculating the plans ...", notpossible:"not possible", off_layer:"No split where each head prints only one colour per layer.", off_loaded:"Does not fit the loaded spools. 'Use all slots' proposes where each spool goes.", off_many:"Too many colours for the heads and slots.", keeplock:"Don't move locked spools", keeplock_tip:"Spools with an eject lock stay where they are: no plan moves them or puts anything else into their slot.", subwarn:"Sub-type differs: slicer {a}, spool {b}", rf:"Recalculate", rftip:"The spools changed. The chosen plan stays as it is until you recalculate.",
   ldask:"This plan still needs {n} spool(s) elsewhere, see ⇄. Load them first, the window picks it up. Click once more to send anyway; the printer refuses while spools are missing.",
   mvask:"This plan still needs {n} spool(s) moved, see ⇄. Move them and send again. Click once more to print with the spools as they lie now.",
   needs:"needs", has:"spool has", todo:"Not assigned yet: colour", nofit:"no matching spool loaded",
   colors:"colours", swaps:"swaps", bg:"BG swaps", time:"with swaps", fil:"filament",
   bed_mesh:"Bed mesh", camera:"Timelapse", flow_cal:"Flow calibration",
+  ejall:"Eject all when done", unl:"Unload when done", ejlock:"Eject lock: not ejected",
   airprint:"Air print", quad:"Quad Replenish", replenish:"Stock replenish",
   noodle:"Spaghetti detection", clean_bed:"Objects on the bed", led_off:"Light off when done",
+  sens_high:"Sensitivity high (click for low)", sens_low:"Sensitivity low (click for high)",
   twin:"Filament {n}: same colour, the image cannot tell them apart"
 };
 const PREFS = ["bed_mesh", "camera", "flow_cal"];
 const SETS = ["airprint", "quad", "replenish", "noodle", "clean_bed", "led_off"];
+const SENS = ["noodle_sens", "clean_bed_sens"];
+let sens = {};                // detection sensitivity per switch, "high"/"low"
 const KEY = "multiace.orca.prefs";
 const $ = id => document.getElementById(id);
 ["h0","h1","h2","h3"].forEach(k => $(k).textContent = T[k]);
 $("go").textContent = T.go; $("cancel").textContent = T.cancel; $("pre").textContent = T.pre; $("queue").textContent = T.queue;
 let view = null, busy = false, choice = {}, sel = null, by = {};
+function profShort(p){   // without the project name Orca appends and the printer suffix
+  return String(p || "").replace(/\s*\([^)]*\.3mf\)/gi, "").split("@")[0].trim(); }
 function esc(s){return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
 function hex(c){ c = String(c || ""); return c ? (c[0] === "#" ? c : "#" + c) : "#444"; }
 function ink(c){ const h = hex(c).slice(1); if (h.length < 6) return "#fff";
   const l = (parseInt(h.slice(0,2),16)*299 + parseInt(h.slice(2,4),16)*587 + parseInt(h.slice(4,6),16)*114) / 1000;
   return l > 150 ? "#000" : "#fff"; }
+// keep eject-locked spools where they are: a printer setting (send-prefs),
+// shown when there are locked slots and plans to move spools
+function keepLocked(){ const sp = view.send_prefs; return !sp || sp.keep_locked !== false; }
+function klShow(){ return !!view.send_prefs && !!view.can_queue && (view.eject_lock || []).length > 0 && (view.plans || []).length > 1; }
+function offWhy(r){ const k = String(r || "").toLowerCase();       // the printer's reason, in the window's language
+  if (k.includes("layer")) return T.off_layer;
+  if (k.includes("loaded spools") || k.includes("do not fit")) return T.off_loaded;
+  if (k.includes("too many colours")) return T.off_many;
+  return r || T.notpossible; }
+function subOff(r){ const x = by[choice[r.t]];        // a known sub-type on both sides that differs
+  return !!x && !!r.subkey && !!x.subkey && r.subkey !== x.subkey; }
 function dot(r){ return '<span class="dot" style="background:' + esc(hex(r.hex)) + ";color:" + ink(r.hex) + '">' + (r.t + 1) + "</span>"; }
 function say(text, cls){ const m = $("msg"); m.textContent = text || ""; m.className = cls || ""; }
+let recalcing = false;      // a recalculation is on its way: say so, dim the plans
+function recalc(on){
+  if (on === recalcing) return; recalcing = on;
+  document.body.classList.toggle("recalc", on);
+  if (on) { say(T.recalc); prog(0); $("prog").classList.add("spin"); }
+  else { if ($("msg").textContent === T.recalc) say(""); $("prog").classList.remove("spin"); if (!busy) prog(null); }
+}
 function prog(p){ const b = $("prog"); b.style.visibility = p == null ? "hidden" : "visible"; b.firstChild.style.width = (p || 0) + "%"; }
 function g(v){ return (Math.round(v * 10) / 10) + " g"; }
 function dur(s){ s = Math.round(s / 60); const h = Math.floor(s / 60), m = s % 60; return (h ? h + " h " : "") + m + " min"; }
 function row(t){ return view.rows.find(r => r.t === t); }
-let custom = null, asked = "";
+let custom = null, asked = "", pending = null;   // pending: newer printer data held back while a plan is chosen
 function ckey(){ return view.rows.map(r => choice[r.t] || "").join("|"); }
-function fits(p){ return view.rows.every(r => (choice[r.t] || "") === (p.choice[r.t] || "")); }
+function fits(p){ return !p.off && view.rows.every(r => (choice[r.t] || "") === (p.choice[r.t] || "")); }
 let scope = (() => { try { return localStorage.getItem("multiace.orca.scope") === "all" ? "all" : "reorder"; } catch (e) { return "reorder"; } })();
 function hasAll(){ return (view.plans || []).some(p => p.scope === "all"); }
 function shown(){ return (view.plans || []).filter(p => p.key === "loaded" || p.scope === (hasAll() ? scope : "reorder")); }
@@ -1136,7 +1572,13 @@ function need(r){ const p = cur(); return p && p.need && p.need[r.t] != null ? p
 function needOn(id){ let n = 0, any = false;
   view.rows.forEach(r => { const v = need(r); if (choice[r.t] === id && v != null) { n += v; any = true; } });
   return any ? n : null; }
-function todo(){ const p = cur(); return p && p.todo || []; }
+function rgb(c){ let h = String(c || "").trim().replace(/^#/, ""); if (h.length === 3 || h.length === 4) h = h.slice(0, 3).split("").map(x => x + x).join("");
+  if (h.length < 6) return null; const v = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)); return v.some(isNaN) ? null : v; }
+function near(a, b){ const x = rgb(a), y = rgb(b); return !!x && !!y && Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]) <= 60; }
+function isDone(e){ const x = by[e.tid], r = row(e.t);      // the slot already holds what the plan wants there
+  return !!x && !!r && !x.ghost && String(x.material || "").trim().toLowerCase() === String(r.material || "").trim().toLowerCase() && near(x.color, r.hex)
+    && !(r.subkey && x.subkey && r.subkey !== x.subkey); }
+function todo(){ const p = cur(); return (p && p.todo || []).filter(e => !isDone(e)); }
 function moved(t){ return todo().some(e => e.t === t && e.tid === choice[t]); }
 function todoAt(id){ return todo().filter(e => e.tid === id); }
 function movedTo(id){ return todoAt(id).map(e => row(e.t)).filter(Boolean); }
@@ -1146,8 +1588,8 @@ function short(id){ const x = by[id], n = needOn(id);
   return x && n != null && x.weight_g != null && n > x.weight_g; }
 function place(x){ return x.kind === "pin" ? T.feeder + " " + T.head + " " + (x.head + 1)
   : "MMU " + (x.ace + 1) + " / Slot " + (x.slot + 1); }
-function mvText(id){ const l = todoAt(id).some(e => e.why === "load");
-  return place(by[id]) + ": " + (l ? T.ldhere : T.mvhere).replace("{n}", todoAt(id).map(e => e.t + 1).join(", ")); }
+function mvText(id){ const w = todoAt(id).map(e => e.why);
+  return place(by[id]) + ": " + (w.includes("set") ? T.sethere : w.includes("load") ? T.ldhere : T.mvhere).replace("{n}", todoAt(id).map(e => e.t + 1).join(", ")); }
 function isDefault(){ return view.rows.every(r => (choice[r.t] || "") === (r.default || "")); }
 function refresh(){
   const all = view && view.rows.length && view.rows.every(r => choice[r.t]);
@@ -1156,22 +1598,24 @@ function refresh(){
   $("pre").disabled = busy || !view;
   document.querySelectorAll("label.opt input").forEach(x => x.disabled = busy);
 }
-function tile(x, n){
+function isUnset(a, s){ return a != null && (view.unset_slots || []).includes(a + "_" + s); }
+function tile(x, n, a){
   if (x && x.ghost && !todoAt(x.id).length) x = null;     // empty, not planned
-  if (!x) return '<div class="slot none"><div class="img"><span class="n">S' + n + '</span></div><div class="mat" style="color:var(--label);font-weight:400">' + esc(T.empty) + '</div><div class="w">&nbsp;</div><div class="need"></div></div>';
+  if (!x) return '<div class="slot none"><div class="img"><span class="n">S' + n + '</span></div><div class="mat" style="color:var(--label);font-weight:400">' + esc(isUnset(a, n - 1) ? T.unset : T.empty) + '</div><div class="w">&nbsp;</div><div class="need"></div></div>';
   const r = sel == null ? null : row(sel);
   const fits = !r || r.options.includes(x.id);
   const mine = view.rows.filter(q => choice[q.t] === x.id), more = extraAt(x.id);
   const n1 = needOn(x.id), bad = short(x.id), mv = movedTo(x.id);
   const pct = x.pct == null ? 100 : x.pct;
-  return '<button type="button" class="slot' + (fits || x.ghost ? "" : " dim") + (mine.length ? " on" : "") + '" data-id="' + esc(x.id) + '"' + (fits && !busy ? "" : " disabled") + '>' +
+  return '<button type="button" class="slot' + (fits || x.ghost ? "" : " dim") + (mine.length ? " on" : "") + '" data-id="' + esc(x.id) + '"' + (fits && !busy ? "" : ' aria-disabled="true" data-off="1"') + '>' +
     '<div class="img"><span class="n">' + (x.kind === "pin" ? "T" + (x.head + 1) : "S" + n) + '</span>' +
     (x.pct == null ? "" : '<span class="pct">' + x.pct + " %</span>") +
     '<span class="spool"><i></i><span class="core"><span class="fill" style="--c:' + esc(hex(x.color)) + ";height:" + Math.max(pct, 14) + '%"></span></span><i></i></span>' +
     ((mine.length || more.length) ? '<span class="tags">' + mine.map(dot).join("") + more.map(r => '<span class="cp" title="' + esc(T.copy) + '">+</span>' + dot(r)).join("") + "</span>" : "") +
     (bad ? '<span class="wn">&#9888;</span>' : "") +
-    (mv.length ? '<span class="mv" title="' + esc(mvText(x.id)) + '">&#8644;</span>' : "") + "</div>" +
-    (x.ghost ? '<div class="mat" style="color:var(--label);font-weight:400">' + esc(T.empty) + "</div>" :
+    (mv.length ? '<span class="mv" title="' + esc(mvText(x.id)) + '">&#8644;</span>' : "") +
+    (view.can_eject && x.kind === "ace" && !x.ghost && (view.eject_lock || []).includes(x.ace + "_" + x.slot) ? '<span class="ejl" title="' + esc(T.ejlock) + '">&#x23CF;&#xFE0E;</span>' : "") + "</div>" +
+    (x.ghost ? '<div class="mat" style="color:var(--label);font-weight:400">' + esc(x.unset ? T.unset : T.empty) + "</div>" :
     '<div class="mat" title="' + esc(x.name || "") + '">' + esc(x.material || "?") + ((x.sub || x.name) ? " " + esc(x.sub || x.name) : "") + "</div>") +
     '<div class="w"><span>' + (x.weight_g == null ? "&nbsp;" : Math.round(x.weight_g) + " g") + '</span><span class="hd">' + (x.head == null ? "" : esc(T.head) + " " + (x.head + 1)) + "</span></div>" +
     '<div class="need' + (bad ? " bad" : "") + '">' + (n1 == null ? "" : esc(T.needs) + " " + g(n1)) + "</div></button>";
@@ -1188,11 +1632,17 @@ function render(){
   if (gr != null) parts.push([g(gr), T.fil]);
   const pls = shown();
   $("plans").hidden = pls.length < 2 && !hasAll();
-  const sw = hasAll() ? '<span class="scope">' + ["reorder", "all"].map(k => '<button type="button" class="sc' + (scope === k ? " on" : "") + '" data-s="' + k + '"' + (busy ? " disabled" : "") + ">" + esc(T["sc_" + k]) + "</button>").join("") + "</span>" : "";
-  $("plans").innerHTML = sw + pls.map(p => '<button type="button" class="pl' + (p === p0 ? " on" : "") + '" data-p="' + esc(p.id) + '"' + (busy ? " disabled" : "") + ">" +
+  const sw0 = (hasAll() ? '<span class="scope">' + ["reorder", "all"].map(k => '<button type="button" class="sc' + (scope === k ? " on" : "") + '" data-s="' + k + '"' + (busy ? " disabled" : "") + ">" + esc(T["sc_" + k]) + "</button>").join("") + "</span>" : "") +
+    (klShow() ? '<label class="opt kl" title="' + esc(T.keeplock_tip) + '"><input type="checkbox" id="kl"' + (keepLocked() ? " checked" : "") + (busy ? " disabled" : "") + '><i class="tg"></i><span>' + esc(T.keeplock) + "</span></label>" : "");
+  const sw = sw0 ? '<div class="prow">' + sw0 + "</div>" : "";      // scope + switch on their own row, all plans below
+  $("plans").innerHTML = sw + pls.map(p => p.off ? '<button type="button" class="pl off" disabled title="' + esc(offWhy(p.reason)) + '">' + esc(T["pl_" + p.key] || p.key) + ' <small>' + esc(T.notpossible) + "</small></button>" :
+    '<button type="button" class="pl' + (p === p0 ? " on" : "") + '" data-p="' + esc(p.id) + '"' + (busy ? " disabled" : "") + ">" +
     esc(T["pl_" + p.key] || p.key) + (p.swaps == null ? "" : " <small>" + p.swaps + " " + esc(T.swaps) + "</small>") +
-    ((p.todo || []).length ? ' <small class="m">&#8644; ' + p.todo.length + " " + esc(p.scope === "all" ? T.ld : T.mv) + "</small>" : "") + "</button>").join("");
-  document.querySelectorAll("button.pl").forEach(b => b.onclick = () => {
+    ((p.todo || []).length ? ' <small class="m">&#8644; ' + (p === p0 ? todo() : p.todo).length + " " + esc(p.scope === "all" ? T.ld : T.mv) + "</small>" : "") + "</button>").join("") +
+    (pending ? '<button type="button" class="pl rf" id="rf" title="' + esc(T.rftip) + '"' + (busy ? " disabled" : "") + ">&#8635; " + esc(T.rf) + "</button>" : "");
+  if ($("kl")) $("kl").onchange = () => { $("kl").disabled = true; recalc(true); window.orca.postMessage({action:"keep_locked", on: $("kl").checked}); };
+  if ($("rf")) $("rf").onclick = () => { const was = cur(), lv = view.live; view = pending; pending = null; if (live) view.live = lv; resync(was); };
+  document.querySelectorAll("button.pl[data-p]").forEach(b => b.onclick = () => {
     const p = pls.find(q => q.id === b.dataset.p); if (!p) return;
     choice = {}; view.rows.forEach(r => { if (p.choice[r.t]) choice[r.t] = p.choice[r.t]; });
     render(); });
@@ -1201,25 +1651,29 @@ function render(){
     const was = cur();
     scope = b.dataset.s; try { localStorage.setItem("multiace.orca.scope", scope); } catch (e) {}
     if (was && was.key !== "loaded") {           // the plan of the other scope
-      const p = shown().find(q => q.key === was.key) || shown()[0];
+      const p = shown().find(q => q.key === was.key && !q.off) || shown().find(q => !q.off);
       choice = {}; view.rows.forEach(r => { if (p.choice[r.t]) choice[r.t] = p.choice[r.t]; });
     }
     render(); });
   $("sum").innerHTML = parts.map(p => "<div><b>" + esc(p[0]) + "</b>" + esc(p[1]) + "</div>").join("");
   $("cols").innerHTML = view.rows.map(r =>
-    '<button type="button" class="col' + (sel === r.t ? " sel" : "") + (choice[r.t] ? "" : " todo") + '" data-t="' + r.t + '"' + (busy ? " disabled" : "") + ">" + dot(r) +
-    esc(r.material) + " " + esc(r.name || r.hex) + (need(r) == null ? "" : " <small>" + g(need(r)) + "</small>") + "</button>").join("");
-  const aces = [...new Set(view.targets.filter(x => x.kind !== "pin").map(x => x.ace))].sort((a, b) => a - b);
+    '<button type="button" class="col' + (sel === r.t ? " sel" : "") + (choice[r.t] ? "" : " todo") + '" data-t="' + r.t + '"' + (busy ? " disabled" : "") + (r.profile ? ' title="' + esc(r.profile) + '"' : "") + ">" + dot(r) +
+    '<span class="ct"><span>' + esc(r.material) + " " + esc(r.name || r.hex) + "</span>" +
+    (profShort(r.profile) ? "<i>" + esc(profShort(r.profile)) + "</i>" : "") + "</span>" +
+    (need(r) == null ? "" : " <small>" + g(need(r)) + "</small>") +
+    (subOff(r) ? ' <b class="sw" title="' + esc(T.subwarn.replace("{a}", r.sub || r.subkey).replace("{b}", by[choice[r.t]].sub || by[choice[r.t]].subtype || by[choice[r.t]].subkey)) + '">&#9888;</b>' : "") + "</button>").join("");
+  const aces = [...new Set(view.targets.filter(x => x.kind !== "pin").map(x => x.ace)
+    .concat((view.unset_slots || []).map(k => +k.split("_")[0])))].sort((a, b) => a - b);
   let html = aces.map(a => { const n = Math.max(4, ...view.targets.filter(x => x.kind !== "pin" && x.ace === a).map(x => x.slot + 1));
-    let cells = ""; for (let i = 0; i < n; i++) cells += tile(view.targets.find(x => x.kind !== "pin" && x.ace === a && x.slot === i), i + 1);
+    let cells = ""; for (let i = 0; i < n; i++) cells += tile(view.targets.find(x => x.kind !== "pin" && x.ace === a && x.slot === i), i + 1, a);
     return '<div class="mmu"><div class="mh"><i></i>MMU ' + (a + 1) + '</div><div class="slots">' + cells + "</div></div>"; }).join("");
   const pins = view.targets.filter(x => x.kind === "pin").sort((a, b) => a.head - b.head);
   if (pins.length) { let cells = pins.map(x => tile(x, 0)).join(""); for (let i = pins.length; i < 4; i++) cells += '<div class="slot none"></div>';
     html += '<div class="mmu"><div class="mh"><i></i>' + esc(T.feeder) + '</div><div class="slots">' + cells + "</div></div>"; }
   $("mmus").innerHTML = html;
   document.querySelectorAll("button.col").forEach(b => b.onclick = () => { sel = Number(b.dataset.t); render(); });
-  document.querySelectorAll("button.slot").forEach(b => b.onclick = () => {
-    if (sel == null) return;
+  document.querySelectorAll("button.slot").forEach(b => b.onclick = e => {
+    if (b.dataset.off || sel == null) return;
     choice[sel] = b.dataset.id;
     const next = view.rows.find(r => !choice[r.t]);
     if (next) sel = next.t;
@@ -1232,6 +1686,8 @@ function render(){
     else if (mvs.length || bad.length) say(mvs.map(id => "⇄ " + mvText(id)).concat(bad.map(id => "⚠ " + place(by[id]) + ": " + T.needs + " " + g(needOn(id)) + ", " + T.has + " " + Math.round(by[id].weight_g) + " g")).join("\n"), "warn");
     else say("");
   }
+  const tbx = document.querySelector(".tb"), tl = document.querySelector(".tl");
+  if (tbx && tl) tbx.style.marginTop = Math.max(0, $("cols").offsetTop - tl.offsetTop) + "px";   // top level with the first slicer colour
   paintThumb();
   refresh();
 }
@@ -1308,7 +1764,9 @@ function paintThumb(){
   thumb.cx.putImageData(new ImageData(out, thumb.w, thumb.h), 0, 0);
 }
 function toggle(key, on){
-  return '<label class="opt"><input type="checkbox" data-k="' + key + '"' + (on ? " checked" : "") + '><i class="tg"></i><span>' + esc(T[key]) + "</span></label>";
+  const sk = key + "_sens", sv = sens[sk];
+  const hl = sv ? '<b class="hl" data-s="' + sk + '" title="' + esc(T["sens_" + sv]) + '">' + (sv === "high" ? "H" : "L") + "</b>" : "";
+  return '<label class="opt"><input type="checkbox" data-k="' + key + '"' + (on ? " checked" : "") + '><i class="tg"></i><span>' + esc(T[key]) + "</span>" + hl + "</label>";
 }
 function resync(was){       // the printer's spools changed: keep what still fits
   by = {}; view.targets.forEach(x => by[x.id] = x);
@@ -1329,10 +1787,19 @@ function setup(){
   const first = view.rows.find(r => !choice[r.t]) || view.rows[0];
   sel = first ? first.t : null;
   const o = view.options || {};
-  let last = {}; try { last = JSON.parse(localStorage.getItem(KEY) || "{}") || {}; } catch (e) {}
-  $("prefs").innerHTML = PREFS.map(k => toggle(k, k in last ? !!last[k] : !!o[k])).join("");
+  const sp = view.send_prefs && typeof view.send_prefs === "object" ? view.send_prefs : null;   // the printer's memory, shared with the web
+  let last = {}; if (sp) last = sp; else try { last = JSON.parse(localStorage.getItem(KEY) || "{}") || {}; } catch (e) {}
+  const ap = sp ? sp.after_print : "";
+  $("prefs").innerHTML = PREFS.map(k => toggle(k, k in last ? !!last[k] : !!o[k])).join("") + (view.can_unload ? toggle("unl", ap === "unload") : "") + (view.can_eject ? toggle("ejall", ap === "eject") : "");
+  const after = ["unl", "ejall"].map(k => document.querySelector('input[data-k="' + k + '"]')).filter(Boolean);
+  after.forEach(x => x.onchange = () => { if (x.checked) after.forEach(y => { if (y !== x) y.checked = false; }); });   // one or the other
   const have = SETS.filter(k => k in o);
+  sens = {}; SENS.forEach(k => { if (o[k] === "high" || o[k] === "low") sens[k] = o[k]; });
   $("sets").innerHTML = have.map(k => toggle(k, !!o[k])).join("");
+  document.querySelectorAll("b.hl").forEach(b => b.onclick = e => {
+    e.preventDefault(); e.stopPropagation(); if (busy) return;
+    const k = b.dataset.s; sens[k] = sens[k] === "high" ? "low" : "high";
+    b.textContent = sens[k] === "high" ? "H" : "L"; b.title = T["sens_" + sens[k]]; });
   $("h3").hidden = !have.length;
   $("optbox").hidden = false;
   $("queue").hidden = !view.can_queue;
@@ -1352,24 +1819,41 @@ function fire(action){
   if (n && action !== "preflight" && armed !== ckey()) {   // spools still to move
     armed = ckey(); say((p.scope === "all" ? T.ldask : T.mvask).replace("{n}", n), "warn"); return; }
   const c = {}; view.rows.forEach(r => c[String(r.t)] = choice[r.t]);
-  const prefs = picked(PREFS), options = picked(SETS);
-  try { localStorage.setItem(KEY, JSON.stringify(prefs)); } catch (e) {}
+  const prefs = picked(PREFS), options = Object.assign(picked(SETS), sens);
+  if (!view.send_prefs) try { localStorage.setItem(KEY, JSON.stringify(prefs)); } catch (e) {}
   lock(true); say(T.work); prog(0);
-  window.orca.postMessage({action, choice: c, prefs, options, plan: p ? p.id : ""});
+  const eja = document.querySelector('input[data-k="ejall"]'), unl = document.querySelector('input[data-k="unl"]');
+  const eject = view.can_unload && unl && unl.checked ? ["unload"]
+    : view.can_eject && eja && eja.checked ? (view.can_eject_all ? ["all"] : (view.eject_slots || [])) : [];
+  const after_print = !(unl && eja) ? undefined : unl.checked ? "unload" : eja.checked ? "eject" : "none";   // only when both choices are shown
+  window.orca.postMessage({action, choice: c, prefs, options, plan: p ? p.id : "", eject, after_print});
 }
 window.orca.onMessage(m => {
   if (!m || typeof m !== "object") return;
   if (m.type === "frame"){ liveFrame(m); return; }
+  if (m.type === "caps"){ canPop = !!m.popout; return; }
   if (m.type === "light"){ if (view && view.live) liveLight(m); return; }
   if (m.type === "calc"){ if (view && m.card && m.key === ckey()) { custom = m.card; render(); } return; }
-  if (m.type === "view" && m.keep && view){ const lv = view.live, was = cur(); view = m.view; if (live) view.live = lv; resync(was); return; }
-  if (m.type === "view"){ view = m.view; custom = null; asked = ""; busy = false; prog(null); say(""); setup(); }
+  if (m.type === "recalc"){ recalc(true); return; }
+  if (m.type === "recalc_end"){ recalc(false); return; }
+  if (m.type === "view") recalc(false);
+  if (m.type === "view" && m.keep && view){ const lv = view.live, was = cur();
+    if (!m.force && was && was !== custom && was.key !== "loaded") {    // a chosen plan stays as it is: fresh slot data, markers stay
+      pending = m.view; const nb = {}; pending.targets.forEach(x => nb[x.id] = x);
+      const gone = x => x.kind === "pin" ? x : Object.assign({}, x, {ghost: true, material: "", color: "", name: "", sub: "", weight_g: null, pct: null,
+        unset: (pending.unset_slots || []).includes(x.ace + "_" + x.slot)});   // spool taken out: the slot shows empty
+      view.targets = view.targets.map(x => nb[x.id] && !nb[x.id].ghost ? Object.assign({}, nb[x.id]) : x.ghost ? x : gone(x));
+      by = {}; view.targets.forEach(x => by[x.id] = x); view.unset_slots = pending.unset_slots;
+      if (busy) refresh(); else render(); return; }
+    pending = null; view = m.view; if (live) view.live = lv; resync(was); return; }
+  if (m.type === "view"){ view = m.view; pending = null; custom = null; asked = ""; busy = false; prog(null); say(""); setup(); }
   else if (m.type === "progress"){ say(T.work + " (" + Math.round(m.percent || 0) + " %)"); prog(m.percent || 0); }
-  else if (m.type === "error"){ prog(null); busy = false; if (view) render(); else refresh(); say(m.text, "err"); }
-  else if (m.type === "info"){ say(m.text); }
+  else if (m.type === "error"){ recalc(false); prog(null); busy = false; if (view) render(); else refresh(); say(m.text, "err"); }
+  else if (m.type === "info"){ recalc(false); say(m.text); }
 });
 // --- look at the printer: its touchscreen, a camera, the compact multiACE view
 let live = null;             // {kind, cam}
+let canPop = false;          // the host can open a second, non-modal window
 function liveSources(){
   const l = view && view.live || {}, out = [];
   if (l.screen) out.push({kind:"screen", cam:"", label:T.lscreen});
@@ -1419,8 +1903,14 @@ let lvDown = false;
 $("limg").addEventListener("pointerdown", e => { lvDown = true; try { $("limg").setPointerCapture(e.pointerId); } catch (x) {} livePoint("down", e); });
 $("limg").addEventListener("pointermove", e => { if (lvDown) livePoint("move", e); });
 ["pointerup", "pointercancel"].forEach(n => $("limg").addEventListener(n, e => { if (lvDown) { lvDown = false; livePoint("up", e); } }));
-$("look").onclick = () => { const s = liveSources(); if (s.length) liveShow(s[0]); };
+$("look").onclick = () => { const s = liveSources(); if (!s.length) return;
+  if (canPop) popOpen(s.find(x => popLast && x.kind === popLast.kind && x.cam === popLast.cam) || s.find(x => x.kind === "panel") || s[0]);
+  else liveShow(s[0]); };     // a host without non-modal windows: the view inside this window
 $("lx").onclick = () => liveShow(null);
+let popLast = null;           // the source the extra window showed last
+function popOpen(src){ if (!src) return; popLast = src;
+  window.orca.postMessage({action:"popout", kind: src.kind, cam: src.cam, sources: liveSources()}); }
+
 $("llin").onchange = () => { $("llin").disabled = true; window.orca.postMessage({action:"light", on: $("llin").checked}); };
 function liveLight(m){
   $("llin").disabled = false;
@@ -1514,9 +2004,48 @@ def _profile_base():
 def window_view(printer, engine, report, gcode_path, thumb=None):
     """The view message for a report: the table plus what the window needs
     around it (printer settings, weights, preview, live sources)."""
-    view = build_view(report)
+    unset = _slot_keys(report.get("unset_slots"))
+    if not unset and engine is not None:
+        unset = _slot_keys((getattr(engine, "head_ctx", None) or {})
+                           .get("unset_slots"))
+    view = build_view(report, unset)
+    profiles = slicer_profiles(gcode_path)
+    for r in view["rows"]:
+        try:
+            name = profiles[int(r["t"])]
+        except (IndexError, TypeError, ValueError):
+            continue
+        r["profile"] = name
+        r["sub"] = _profile_sub(name, r.get("material"))
+        r["subkey"] = sub_key(name, r.get("material"), profile=True)
     view["options"] = printer.options()
+    # remembered choices from the printer (shared with the web preflight);
+    # None = an older printer, the window falls back to its own memory
+    sp = getattr(printer, "send_prefs", None)
+    try:
+        view["send_prefs"] = sp() if callable(sp) else None
+    except Exception:
+        view["send_prefs"] = None
     view["can_queue"] = engine is not None
+    # eject after the print needs the printer's code to know append_eject
+    # (multiACE+ 1.95 on); an older printer gets no eject symbols
+    ej = getattr(engine, "eject_slots", None)
+    view["can_eject"] = bool(engine is not None and ej is not None
+                             and hasattr(getattr(engine, "core", None),
+                                         "append_eject"))
+    # unload the heads after the print: printer code with the after-print
+    # choice (multiACE+ 1.95 on)
+    view["can_unload"] = bool(engine is not None
+                              and hasattr(getattr(engine, "core", None),
+                                          "eject_wants_unload"))
+    # one ACE_EJECT_ALL instead of a line per slot (multiACE+ 1.97 on): it
+    # skips locked slots itself and runs the lanes of an ace2k together
+    view["can_eject_all"] = bool(view["can_eject"] and hasattr(
+        getattr(engine, "core", None), "eject_wants_all"))
+    # every occupied, unlocked slot as the printer counts it
+    view["eject_slots"] = list(ej or [])
+    # locked slots: the tile shows a struck-through eject symbol
+    view["eject_lock"] = list(getattr(engine, "eject_lock", None) or [])
     view["can_calc"] = bool(engine is not None and view["head_mode"]
                             and engine.can_count())
     view["thumb"] = (extract_thumbnail(gcode_path) if thumb is None
@@ -1528,7 +2057,27 @@ def window_view(printer, engine, report, gcode_path, thumb=None):
     weights = printer.spools()
     for x in view["targets"]:
         x.update(weights.get(x["id"]) or {})
+        x["subkey"] = sub_key(x.get("sub") or x.get("subtype"),
+                              x.get("material"))
     return view
+
+
+def remember_send_prefs(printer, view, msg):
+    """Hand the window's choices to the printer when it keeps them."""
+    if not isinstance(view.get("send_prefs"), dict):
+        return
+    save = getattr(printer, "save_send_prefs", None)
+    if not callable(save):
+        return
+    prefs = msg.get("prefs") or {}
+    out = {k: bool(prefs.get(k)) for k in ("bed_mesh", "camera", "flow_cal")}
+    after = msg.get("after_print")
+    if after in ("none", "unload", "eject"):
+        out["after_print"] = after
+    try:
+        save(out)
+    except Exception:
+        pass
 
 
 SPOOL_WATCH_S = 3.0          # how often the open window asks for changes
@@ -1619,6 +2168,7 @@ def run_window(ctx, printer, gcode_path, name, known=None, ui=None):
                "cancelled in the multiACE window.")
     report = view = engine = None
     feed = LiveFeed(printer, lambda m: win.post(m))
+    pop = PopOut(ui, printer, inbox)
     looking, next_watch = False, 0.0
     try:
         while True:
@@ -1636,6 +2186,7 @@ def run_window(ctx, printer, gcode_path, name, known=None, ui=None):
                     next_watch = time.time() + SPOOL_WATCH_S
                     try:
                         if engine.changed(printer):
+                            win.post({"type": "recalc"})
                             report = engine.report(gcode_path, name)
                             fresh = window_view(printer, engine, report,
                                                 gcode_path, view["thumb"])
@@ -1643,11 +2194,41 @@ def run_window(ctx, printer, gcode_path, name, known=None, ui=None):
                                 view = fresh
                                 win.post({"type": "view", "view": view,
                                           "keep": True})
+                            else:
+                                win.post({"type": "recalc_end"})
+                    except Exception:
+                        win.post({"type": "recalc_end"})
+                continue
+            action = msg.get("action") if isinstance(msg, dict) else None
+            if isinstance(msg, dict) and msg.get("src") == "pop":
+                # the extra live window: ready, closed, touches
+                if action == "ready":
+                    pop.ready()
+                elif action == "closed":
+                    pop.closed()
+                elif action == "source":
+                    pop.switch(str(msg.get("kind") or ""),
+                               str(msg.get("cam") or ""))
+                elif action == "size":
+                    pop.remember(msg.get("w"), msg.get("h"))
+                elif action == "light":
+                    try:
+                        val = printer.set_light(bool(msg.get("on")))
+                        pop._post({"type": "light", "value": val})
+                        if view is not None and view.get("live"):
+                            view["live"]["light"] = val
+                    except PrinterError as e:
+                        pop._post({"type": "light", "error": str(e)})
+                elif action == "touch":
+                    try:
+                        printer.touch(msg.get("a"), msg.get("x") or 0,
+                                      msg.get("y") or 0)
                     except Exception:
                         pass
                 continue
-            action = msg.get("action") if isinstance(msg, dict) else None
             if action == "ready":
+                if PopOut.possible(ui):     # a host that can open a second window
+                    win.post({"type": "caps", "popout": True})
                 if view is not None:
                     win.post({"type": "view", "view": view})
                     continue
@@ -1679,6 +2260,30 @@ def run_window(ctx, printer, gcode_path, name, known=None, ui=None):
                 win.post({"type": "view", "view": view})
             elif action in ("cancel", "closed"):
                 break
+            elif action == "keep_locked" and view is not None:
+                # plans keep eject-locked spools in place: stored on the
+                # printer (send-prefs, shared with the web), plans rebuilt
+                try:
+                    printer.save_send_prefs({"keep_locked":
+                                             bool(msg.get("on"))})
+                    if engine is not None:
+                        engine.changed(printer)
+                        report = engine.report(gcode_path, name)
+                    view = window_view(printer, engine, report, gcode_path,
+                                       view["thumb"])
+                    win.post({"type": "view", "view": view, "keep": True,
+                              "force": True})
+                except Exception as e:
+                    win.post({"type": "info", "text": str(e)})
+            elif action == "popout":
+                live = (view or {}).get("live") or {}
+                kind = str(msg.get("kind") or "")
+                try:
+                    pop.open(kind, str(msg.get("cam") or ""), "multiACE+",
+                             live.get("panel") or "", msg.get("sources"),
+                             live.get("light"))
+                except Exception as e:
+                    win.post({"type": "info", "text": str(e)})
             elif action == "live":
                 feed.show(msg.get("kind"), msg.get("cam"))
                 looking = bool(msg.get("open"))
@@ -1724,8 +2329,10 @@ def run_window(ctx, printer, gcode_path, name, known=None, ui=None):
                     prefs=msg.get("prefs") or {},
                     options=msg.get("options") or {},
                     plan=str(msg.get("plan") or ""),
+                    eject=list(msg.get("eject") or []),
                     cancelled=lambda: stop.is_set() or ctx.cancelled())
                 choice = msg.get("choice") or {}
+                remember_send_prefs(printer, view, msg)
 
                 def work():
                     try:
@@ -1776,6 +2383,7 @@ def run_window(ctx, printer, gcode_path, name, known=None, ui=None):
                 break
     finally:
         feed.close()
+        pop.close()
         try:
             win.close()
         except Exception:

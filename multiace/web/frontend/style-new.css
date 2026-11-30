@@ -1820,3 +1820,24 @@ html[data-theme="new"] .history-row:hover { background: var(--nt-sel); }
 html[data-theme="new"] .history-detail td { background: var(--nt-sel); }
 html[data-theme="new"] .history-stat { padding: 4px 10px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; }
 html[data-theme="new"] .history-stat .ok { color: var(--nt-ok); }
+
+/* Eject next to Unload: narrow, at the edge of the action strip. */
+html[data-theme="new"] .toolhead-card .toolhead-actions button.ej-btn,
+html[data-theme="new"] .panel-card-actions .panel-btn.ej-btn {
+  flex: 0 0 auto; padding: 0 .55em; font-size: 13px;
+}
+
+html[data-theme="new"] .pf-eject {
+  margin: 0 -20px; padding: 10px 20px; border-bottom: 1px solid var(--border); font-size: 13px;
+}
+html[data-theme="new"] .pf-eject-btn.on {
+  background: var(--nt-ok); border-color: var(--nt-ok); color: var(--nt-on-color);
+}
+html[data-theme="new"] .slot-btns { gap: 0; }
+html[data-theme="new"] .slot-btns .slot-eject-btn { padding: 0 .6em; border-left: 1px solid var(--border); }
+
+/* Eject lock toggle in the filament dialog, left of "Read RFID". */
+html[data-theme="new"] .nt-picker > h3 .eject-lock-btn {
+  border-radius: 0; height: 34px; padding: 0 12px; font-size: 12.5px; font-weight: 600;
+}
+html[data-theme="new"] .nt-picker > h3 .eject-lock-btn + .rfid-btn { margin-left: 0; }
