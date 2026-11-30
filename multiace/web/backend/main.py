@@ -5130,6 +5130,27 @@ async def _acefw_run_ace2k(ace: int, port: str, target: str, version: str,
                     _acefw["state"], _acefw["result"], _acefw["error"])
 
 
+def _acefw_refuse_chained(state: dict, ace: int, port: str) -> None:
+    """A unit on the ACE 2 daisy chain: '<cable>@<uid>' is no device node,
+    and flashing on a shared cable is refused by the bus anyway (a unit in
+    its bootloader is back at address 0). Every flash engine asks here
+    before it releases the port."""
+    if "@" not in port:
+        return
+    n = sum(1 for a in (state.get("aces") or [])
+            if str(a.get("serial_path") or "").rpartition("@")[0]
+            == port.rpartition("@")[0])
+    if n > 1:
+        raise HTTPException(409, (
+            f"MMU {ace} is daisy-chained: flash this unit alone on "
+            "its cable with v2_chain off (connect it alone, switch the "
+            "ACE 2 daisy chain off under Devices, restart the firmware)"))
+    raise HTTPException(409, (
+        f"MMU {ace} runs on the ACE 2 daisy chain: switch v2_chain "
+        "off (ACE 2 daisy chain under Devices) and restart the firmware "
+        "to flash it"))
+
+
 async def _acefw_flash_ace2k(ace: int, p: dict, dry_run: bool):
     """The ace2k half of /api/acefw/flash: returns the response, or None
     when this flash belongs to the ACE 1 / ACE 2 engines."""
@@ -5148,6 +5169,7 @@ async def _acefw_flash_ace2k(ace: int, p: dict, dry_run: bool):
     port = str(entry.get("serial_path") or "").strip()
     if not port:
         raise HTTPException(400, "MMU reports no serial path")
+    _acefw_refuse_chained(state, ace, port)
     try:
         import ace2k_flasher
         ace2k_flasher.check_tool()
@@ -5274,22 +5296,7 @@ async def acefw_flash(payload: dict | None = None) -> dict:
     port = str(entry.get("serial_path") or "").strip()
     if not port:
         raise HTTPException(400, "MMU reports no serial path")
-    if "@" in port:
-        # A unit on the ACE 2 daisy chain: '<cable>@<uid>' is no device
-        # node, and flashing on a shared cable is refused by the bus
-        # anyway (a unit in its bootloader is back at address 0).
-        _n = sum(1 for a in (state.get("aces") or [])
-                 if str(a.get("serial_path") or "").rpartition("@")[0]
-                 == port.rpartition("@")[0])
-        if _n > 1:
-            raise HTTPException(409, (
-                f"MMU {ace} is daisy-chained: flash this unit alone on "
-                "its cable with v2_chain off (connect it alone, switch the "
-                "ACE 2 daisy chain off under Devices, restart the firmware)"))
-        raise HTTPException(409, (
-            f"MMU {ace} runs on the ACE 2 daisy chain: switch v2_chain "
-            "off (ACE 2 daisy chain under Devices) and restart the firmware "
-            "to flash it"))
+    _acefw_refuse_chained(state, ace, port)
     # Which generation owns this unit? The web sends the same payload for
     # both; the routing is by the protocol Klipper detected, never by a
     # client flag - a V1 image can never be fed to the ACE 2 engine.

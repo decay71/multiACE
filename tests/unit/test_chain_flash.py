@@ -85,6 +85,29 @@ def test_flash_refuses_a_lone_unit_while_the_chain_is_on(web, monkeypatch, tmp_p
     assert "switch v2_chain off" in e.value.detail
 
 
+@pytest.mark.parametrize("paths, text", [
+    ([CABLE + "@aaaa", CABLE + "@bbbb"], "alone on its cable"),
+    ([CABLE + "@aaaa"], "switch v2_chain off")])
+def test_the_ace2k_flasher_is_refused_too(web, monkeypatch, tmp_path, paths, text):
+    # The ace2k flasher is routed ahead of the ACE 1 / ACE 2 engines: a
+    # chained unit must not get its port released for it.
+    calls = []
+
+    async def _released(ace):
+        calls.append(("release", ace))
+
+    async def _run(*a):
+        calls.append(("flash", a))
+    monkeypatch.setattr(web, "_acefw_ace2k_route", lambda *a: "ace2k")
+    monkeypatch.setattr(web, "_acefw_release_confirmed", _released)
+    monkeypatch.setattr(web, "_acefw_run_ace2k", _run)
+    with pytest.raises(web.HTTPException) as e:
+        _flash(web, monkeypatch, tmp_path, paths, 0)
+    assert e.value.status_code == 409
+    assert text in e.value.detail
+    assert calls == []
+
+
 def test_a_direct_unit_is_not_refused_by_the_chain_check(web, monkeypatch, tmp_path):
     # It gets past the chain check; whatever stops it later is no 409.
     try:
