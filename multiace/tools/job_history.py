@@ -503,6 +503,24 @@ def record_estimate(data_dir, filename, total_s, base_s=None, ts=None):
     return entry
 
 
+def find_estimate(estimates, filename, start_time):
+    """The latest estimate filed for `filename` before a job started at
+    `start_time` (epoch seconds), or None. The same rule attach_estimates
+    applies to a finished job, usable for the one that is running."""
+    try:
+        start = float(start_time)
+    except (TypeError, ValueError):
+        return None
+    key = _estimate_key(filename)
+    fitting = []
+    for e in estimates or []:
+        if _estimate_key(e.get("filename")) != key:
+            continue
+        if float(e.get("ts") or 0.0) <= start + ESTIMATE_SLACK_S:
+            fitting.append(e)
+    return max(fitting, key=lambda e: float(e.get("ts") or 0.0)) if fitting else None
+
+
 def attach_estimates(rows, estimates):
     """Add `estimate` and `accuracy` to every History row that has a
     remembered estimate: the latest one filed for that file name before

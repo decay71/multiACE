@@ -1717,6 +1717,12 @@
           <div class="pc-status">
             <span class="pill">{{ printCtl.state || '-' }}</span>
             <span v-if="printCtl.progress" class="pill">{{ printCtl.progress }} %</span>
+            <span v-if="printCtl.elapsed_s" class="pill"
+                  :title="t('ui.control.elapsed_hint')">{{ t('ui.control.elapsed') }} {{ fmtDuration(printCtl.elapsed_s) }}</span>
+            <span v-if="printCtl.eta_s !== null && printCtl.eta_s !== undefined" class="pill"
+                  :title="t('ui.control.eta_source_' + printCtl.eta_source)">{{ t('ui.control.eta') }}
+              {{ printCtl.eta_s > 0 ? '~' + fmtDuration(printCtl.eta_s) : '-' }}<template v-if="printCtl.eta_s > 0">
+              ({{ printCtlEtaClock }})</template></span>
             <span v-if="printCtl.filename" class="muted small pc-file">{{ printCtl.filename }}</span>
             <span v-if="printCtl.message" class="muted small">{{ printCtl.message }}</span>
           </div>

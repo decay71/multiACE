@@ -4,5 +4,6 @@
   "enclosure": {"temp": 24.0, "attached": true, "exhaust": 0.0, "inner": 0.0, "mode": 0, "desired_temp": 0.0},
   "nozzle": {"temp": 24.1, "target": 0.0},
   "bed": {"temp": 23.6, "target": 0.0},
-  "progress": 0.0, "message": "", "state": "standby", "filename": ""
+  "progress": 0.0, "message": "", "state": "standby", "filename": "",
+  "elapsed_s": null, "print_s": null, "eta_s": null, "eta_source": null
 }

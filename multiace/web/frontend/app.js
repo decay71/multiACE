@@ -9916,6 +9916,15 @@ createApp({
       speed_factor: 100, extrude_factor: 100, fan: 0, z_offset: 0, light: null, detection: null, enclosure: null,
       nozzle: {temp: null, target: null}, bed: {temp: null, target: null},
       progress: 0, message: "", state: "", filename: "",
+      elapsed_s: null, print_s: null, eta_s: null, eta_source: null,
+    });
+    // Wall-clock time the print should end, from the ETA the printer
+    // reported, in the viewer's own timezone. Recomputed on every poll.
+    const printCtlPolledAt = ref(Date.now());
+    const printCtlEtaClock = computed(() => {
+      if (!(printCtl.eta_s > 0)) return "";
+      return new Date(printCtlPolledAt.value + printCtl.eta_s * 1000)
+        .toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
     });
     const printCtlLimits = reactive({
       ranges: {speed: {min: 25, max: 300}, flow: {min: 75, max: 125},
@@ -9985,6 +9994,7 @@ createApp({
           printCtlNotice.value = "";
         }
         Object.assign(printCtl, pc);
+        printCtlPolledAt.value = Date.now();
         if (printCtlDragging.value !== "speed") printCtlDraft.speed = pc.speed_factor;
         if (printCtlDragging.value !== "flow") printCtlDraft.flow = pc.extrude_factor;
         if (printCtlDragging.value !== "fan") printCtlDraft.fan = pc.fan;
@@ -10781,7 +10791,7 @@ createApp({
       navItems, topItems, subItems, topActive, openNav,
       cams, camList, camSecond, setCamSecond, camVisible, controlShown,
       MMU_CAM, mmuTileEl, setMmuEl, mmuTileTaken,
-      printCtl, printCtlLimits, printCtlDraft, printCtlBusy, printCtlError, printCtlCan,
+      printCtl, printCtlEtaClock, printCtlLimits, printCtlDraft, printCtlBusy, printCtlError, printCtlCan,
       printCtlNotice, printCtlQueued, printCtlRestart, printCtlRestartBlocked,
       printCtlTempDraft, printCtlTempShown,
       enclosureLock, enclosureHint, enclosureModeText, lightLocked,

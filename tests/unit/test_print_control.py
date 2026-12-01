@@ -596,7 +596,9 @@ class TestState:
         assert j == {"speed_factor": 125.0, "extrude_factor": 95.0, "fan": 50.0,
                      "z_offset": -0.123, "light": 75.0, "detection": None, "enclosure": None, "nozzle": {"temp": 201.5, "target": 210},
                      "bed": {"temp": 59.9, "target": 60}, "progress": 43.2,
-                     "message": "hi", "state": "printing", "filename": "a.gcode"}
+                     "message": "hi", "state": "printing", "filename": "a.gcode",
+                     "elapsed_s": None, "print_s": None, "eta_s": None,
+                     "eta_source": None}
 
     def test_an_empty_status_gives_defaults(self, client, printer):
         printer.status = {}
@@ -618,6 +620,152 @@ class TestState:
             raise httpx.ConnectError("down")
         monkeypatch.setattr(main, "_mr_get", boom)
         assert client.get("/api/print-control").status_code == 502
+
+
+class TestTiming:
+    """Elapsed time and the ETA: three sources, best first."""
+
+    @staticmethod
+    def status(state="printing", progress=0.0, total=0, printing=0,
+               filename="a.gcode"):
+        return {"print_stats": {"state": state, "filename": filename,
+                                "total_duration": total,
+                                "print_duration": printing},
+                "virtual_sdcard": {"progress": progress}}
+
+    def timing(self, client):
+        j = client.get("/api/print-control").json()
+        return {k: j[k] for k in ("elapsed_s", "print_s", "eta_s", "eta_source")}
+
+    @pytest.fixture
+    def estimates(self, main, tmp_path, monkeypatch):
+        """File an estimate the way POST /api/history/estimate does."""
+        monkeypatch.setattr(main, "MULTIACE_DATA_DIR", str(tmp_path))
+        hist = main._require_history()
+
+        def file(name, total_s, ts):
+            hist.record_estimate(str(tmp_path), name, total_s, ts=ts)
+        return file
+
+    @pytest.fixture
+    def metadata(self, main, printer, monkeypatch):
+        """Serve the slicer's estimated_time for file metadata lookups and
+        count them."""
+        main._meta_estimate_cache.clear()
+        calls = []
+        orig = main._mr_get
+
+        async def fake_get(path):
+            if path.startswith("/server/files/metadata"):
+                calls.append(path)
+                return {"result": {"estimated_time": 7200}}
+            return await orig(path)
+        monkeypatch.setattr(main, "_mr_get", fake_get)
+        return calls
+
+    def test_elapsed_and_print_time_come_from_print_stats(self, client, printer):
+        printer.status = self.status(total=1500, printing=1200, progress=0.5)
+        t = self.timing(client)
+        assert t["elapsed_s"] == 1500 and t["print_s"] == 1200
+
+    def test_idle_printer_has_nothing(self, client, printer):
+        printer.status = self.status(state="standby")
+        assert self.timing(client) == {"elapsed_s": None, "print_s": None,
+                                       "eta_s": None, "eta_source": None}
+
+    def test_a_finished_job_keeps_its_times_but_has_no_eta(self, client, printer):
+        printer.status = self.status(state="complete", progress=1.0,
+                                     total=3600, printing=3400)
+        assert self.timing(client) == {"elapsed_s": 3600, "print_s": 3400,
+                                       "eta_s": None, "eta_source": None}
+
+    def test_own_estimate_scaled_by_progress(
+            self, client, printer, estimates, metadata):
+        estimates("a.gcode", 4000, time.time() - 600)
+        printer.status = self.status(progress=0.25, total=700, printing=500)
+        t = self.timing(client)
+        assert (t["eta_s"], t["eta_source"]) == (3000, "multiace")
+        assert metadata == []  # not needed, so Moonraker is not asked
+
+    def test_own_estimate_is_found_under_the_queue_staged_name(
+            self, client, printer, estimates):
+        estimates("a.gcode", 1000, time.time() - 600)
+        printer.status = self.status(progress=0.5, total=700, printing=500,
+                                     filename="0123456789ab_a.gcode")
+        assert self.timing(client)["eta_source"] == "multiace"
+
+    def test_an_estimate_filed_after_the_job_started_is_not_used(
+            self, client, printer, estimates, metadata):
+        # The same file queued again for later is not this job's estimate.
+        estimates("a.gcode", 9999, time.time() + 3600)
+        printer.status = self.status(progress=0.5, total=700, printing=500)
+        assert self.timing(client)["eta_source"] == "progress"
+
+    def test_extrapolates_from_progress_without_an_estimate(
+            self, client, printer, estimates, metadata):
+        printer.status = self.status(progress=0.25, total=700, printing=600)
+        t = self.timing(client)
+        assert (t["eta_s"], t["eta_source"]) == (1800, "progress")
+        assert metadata == []
+
+    def test_too_early_to_extrapolate_falls_back_to_the_slicer(
+            self, client, printer, estimates, metadata):
+        printer.status = self.status(progress=0.02, total=300, printing=20)
+        t = self.timing(client)
+        assert (t["eta_s"], t["eta_source"]) == (7056, "slicer")
+
+    def test_slicer_metadata_is_cached_per_file(
+            self, client, printer, estimates, metadata):
+        printer.status = self.status(progress=0.0, total=30, printing=0)
+        for _ in range(3):
+            assert self.timing(client)["eta_source"] == "slicer"
+        assert len(metadata) == 1
+
+    def test_no_source_at_all_means_no_eta(self, main, client, printer, estimates,
+                                           monkeypatch):
+        main._meta_estimate_cache.clear()
+
+        async def no_meta(path):
+            if path.startswith("/server/files/metadata"):
+                return {"result": {}}
+            return {"result": {"status": printer.status}}
+        monkeypatch.setattr(main, "_mr_get", no_meta)
+        printer.status = self.status(progress=0.01, total=30, printing=5)
+        t = self.timing(client)
+        assert t["eta_s"] is None and t["eta_source"] is None
+
+    def test_a_failing_metadata_lookup_does_not_break_the_state(
+            self, main, client, printer, monkeypatch):
+        import httpx
+        main._meta_estimate_cache.clear()
+
+        async def get(path):
+            if path.startswith("/server/files/metadata"):
+                raise httpx.ConnectError("down")
+            return {"result": {"status": printer.status}}
+        monkeypatch.setattr(main, "_mr_get", get)
+        printer.status = self.status(progress=0.01, total=30, printing=5)
+        r = client.get("/api/print-control")
+        assert r.status_code == 200 and r.json()["eta_s"] is None
+
+    def test_paused_still_has_an_eta(self, client, printer, estimates):
+        estimates("a.gcode", 1000, time.time() - 600)
+        printer.status = self.status(state="paused", progress=0.5,
+                                     total=700, printing=500)
+        assert self.timing(client)["eta_s"] == 500
+
+    def test_progress_beyond_the_file_gives_no_negative_eta(
+            self, client, printer, estimates):
+        estimates("a.gcode", 1000, time.time() - 600)
+        printer.status = self.status(progress=1.0, total=700, printing=500)
+        assert self.timing(client)["eta_s"] is None
+
+    def test_no_metadata_lookup_while_homing(self, main, printer, monkeypatch,
+                                             metadata):
+        monkeypatch.setattr(main, "_homing_active", lambda: True)
+        printer.status = self.status(progress=0.0, total=30, printing=0)
+        j = asyncio.run(main._print_control_state_full(printer.status))
+        assert j["eta_s"] is None and metadata == []
 
 
 class TestMockMode:

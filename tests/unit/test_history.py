@@ -424,6 +424,17 @@ class TestEstimates:
         row = jh.attach_estimates([self._row(60.0)], ests)[0]
         assert row["estimate"]["total_s"] == 200
 
+    def test_find_estimate_follows_the_same_rule_for_a_running_job(self):
+        ests = [{"filename": "a.gcode", "total_s": 100, "ts": 10.0},
+                {"filename": "a.gcode", "total_s": 200, "ts": 50.0},
+                {"filename": "b.gcode", "total_s": 999, "ts": 55.0},
+                {"filename": "a.gcode", "total_s": 300, "ts": 900.0}]
+        assert jh.find_estimate(ests, "a.gcode", 60.0)["total_s"] == 200
+        assert jh.find_estimate(ests, "0123456789ab_a.gcode", 60.0)["total_s"] == 200
+        assert jh.find_estimate(ests, "a.gcode", -500.0) is None
+        assert jh.find_estimate(ests, "c.gcode", 60.0) is None
+        assert jh.find_estimate(ests, "a.gcode", None) is None
+
     def test_an_estimate_filed_after_the_start_is_not_used(self):
         ests = [{"filename": "a.gcode", "total_s": 300, "ts": 900.0}]
         row = jh.attach_estimates([self._row(60.0)], ests)[0]
