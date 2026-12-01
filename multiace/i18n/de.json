@@ -714,6 +714,7 @@
       "stage_queued": "In Warteschlange",
       "stage_rewrite": "ACE_SWAP_HEAD injizieren",
       "stage_upload": "Hochladen zum Drucker",
+      "upload_left": "noch ca. {time}",
       "swaps_label": "Wechsel",
       "tier_duplicate": "doppelt ⚠",
       "tier_exact": "exakt",
