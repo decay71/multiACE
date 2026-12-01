@@ -6917,6 +6917,57 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                 break
         return self._job_history_mod
 
+    def _own_print_estimate(self, hist, stats):
+        """multiACE's estimate for the running file (the one filed when it
+        was sent or queued), or None. Cached per file name: get_status is
+        polled every second or so and estimates.json must not be re-read
+        each time. A shorter total_duration than last seen means a new job,
+        which starts the cache over."""
+        name = stats.get('filename')
+        elapsed = float(stats.get('total_duration') or 0.0)
+        now = time.time()
+        c = getattr(self, '_print_est_cache', None)
+        if (c and c['name'] == name and elapsed >= c['elapsed']
+                and now - c['ts'] < 30.0):
+            c['elapsed'] = elapsed
+            return c['total']
+        data_dir = (os.environ.get('MULTIACE_DATA_DIR')
+                    or os.path.join(self.paths['printer_data'], 'multiace'))
+        est = hist.find_estimate(hist.load_estimates(data_dir), name,
+                                 now - elapsed)
+        total = (est or {}).get('total_s')
+        self._print_est_cache = {'name': name, 'ts': now,
+                                 'elapsed': elapsed, 'total': total}
+        return total
+
+    def _print_timing_status(self, eventtime=None):
+        """Elapsed time and ETA of the running job for the status object, so
+        a screen that reads Klipper objects through Moonraker (HelixScreen)
+        shows the same number as the web UI: multiACE's own estimate scaled
+        by progress, else extrapolated from the progress. The slicer's own
+        estimate is a metadata lookup Klipper cannot make, so that last
+        fallback only exists in the web UI. Never raises: get_status is
+        polled during __init__, before everything it reads exists."""
+        empty = {'elapsed_s': None, 'print_s': None, 'eta_s': None,
+                 'eta_source': None}
+        try:
+            hist = self._job_history()
+            ps = self.printer.lookup_object('print_stats', None)
+            if hist is None or ps is None or not hasattr(hist, 'print_timing'):
+                return empty
+            if eventtime is None:
+                eventtime = self.reactor.monotonic()
+            stats = ps.get_status(eventtime) or {}
+            vsd = self.printer.lookup_object('virtual_sdcard', None)
+            progress = ((vsd.get_status(eventtime) or {}).get('progress')
+                        if vsd is not None else 0.0)
+            own = None
+            if stats.get('state') in hist.PRINT_ACTIVE_STATES:
+                own = self._own_print_estimate(hist, stats)
+            return hist.print_timing(stats, progress, own)
+        except Exception:
+            return empty
+
     def _job_write(self, job):
         try:
             ps = self.printer.lookup_object('print_stats', None)
@@ -24793,6 +24844,8 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             'calibration_unload': dict(
                 getattr(self, '_calibration_unload', None) or {}),
             'aces': aces,
+            # Elapsed time and ETA of the running job (additive).
+            'print_timing': self._print_timing_status(eventtime),
         }
 
 def load_config(config):

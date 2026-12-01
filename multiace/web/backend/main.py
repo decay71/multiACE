@@ -2901,11 +2901,9 @@ def _enclosure_state(status: dict):
     return out
 
 # Elapsed time and ETA of the running job. Fluidd works its ETA out in the
-# browser, so Moonraker has no field to read; it is computed here so every
-# client (this UI, HelixScreen, ...) shows the same number.
+# browser, so Moonraker has no field to read; it is computed here (and in the
+# Klipper `ace` status, same function) so every client gets the same number.
 _PRINT_ACTIVE_STATES = ("printing", "paused")
-#: File progress below this is too noisy to extrapolate from.
-_ETA_MIN_PROGRESS = 0.05
 _META_ESTIMATE_TTL = 600.0
 _META_ESTIMATE_RETRY = 30.0
 _META_ESTIMATE_MAX = 32
@@ -2918,48 +2916,22 @@ def _secs(v):
         f = float(v)
     except (TypeError, ValueError):
         return None
-    return f if f > 0 and f == f and f != float("inf") else None
+    return f if 0 < f < float("inf") else None
 
 
 def _print_timing(status: dict, own_total_s=None, meta_total_s=None) -> dict:
-    """Elapsed time and ETA of the job Klipper is running.
-
-    elapsed_s   print_stats.total_duration: since the job started, heating
-                and pauses included.
-    print_s     print_stats.print_duration: time spent actually printing.
-    eta_s       seconds left, only while printing or paused.
-    eta_source  where eta_s came from, best first:
-                "multiace"  multiACE's own estimate for this file (it
-                            includes the swap time), scaled by progress;
-                "progress"  file-progress extrapolation, once the print is
-                            far enough along for it to mean something;
-                "slicer"    the slicer's estimate from the file metadata
-                            (no swap time), scaled by progress.
-    """
+    """elapsed_s, print_s, eta_s and eta_source of the running job; see
+    job_history.print_timing for what each means and the order of sources."""
     stats = status.get("print_stats") or {}
-    out = {"elapsed_s": _secs(stats.get("total_duration")),
-           "print_s": _secs(stats.get("print_duration")),
-           "eta_s": None, "eta_source": None}
-    if stats.get("state") not in _PRINT_ACTIVE_STATES:
-        return out
+    progress = (status.get("virtual_sdcard") or {}).get("progress")
     try:
-        progress = float((status.get("virtual_sdcard") or {}).get("progress") or 0.0)
-    except (TypeError, ValueError):
-        progress = 0.0
-    progress = min(max(progress, 0.0), 1.0)
-    if progress >= 1.0:
-        return out
-    own, meta = _secs(own_total_s), _secs(meta_total_s)
-    if own:
-        out["eta_s"], out["eta_source"] = own * (1.0 - progress), "multiace"
-    elif out["print_s"] and progress >= _ETA_MIN_PROGRESS:
-        out["eta_s"] = out["print_s"] / progress - out["print_s"]
-        out["eta_source"] = "progress"
-    elif meta:
-        out["eta_s"], out["eta_source"] = meta * (1.0 - progress), "slicer"
-    if out["eta_s"] is not None:
-        out["eta_s"] = round(out["eta_s"])
-    return out
+        return _require_history().print_timing(
+            stats, progress, own_total_s, meta_total_s)
+    except HTTPException:
+        # job_history.py is not installed: the times need no history.
+        return {"elapsed_s": _secs(stats.get("total_duration")),
+                "print_s": _secs(stats.get("print_duration")),
+                "eta_s": None, "eta_source": None}
 
 
 def _own_estimate_s(filename, started_at: float):

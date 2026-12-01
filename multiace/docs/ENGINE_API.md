@@ -175,6 +175,9 @@ section 3).
   "head_feeder": { "0": false, ... },                  // head mode: side-feeder heads
   "settings_volatile": [],          // settings whose RAM value deviates from the config line
   "swap_in_progress": false,
+  "print_timing": {                 // elapsed time and ETA of the running job, additive
+    "elapsed_s": 700.0, "print_s": 500.0, "eta_s": 3000, "eta_source": "multiace"
+  },
   "aces": [
     {
       "idx": 0,
@@ -222,6 +225,15 @@ Key fields for orchestration:
   (`status='ok'` or a failure tag such as `unload_failed`/`load_failed`/`slot_empty`).
 - **`event_seq`** - monotonic counter bumped on every emitted event (below); compare
   across polls to detect a missed update.
+- **`print_timing`** - elapsed time and ETA of the running job, for a screen that
+  reads Klipper objects through Moonraker (additive). `elapsed_s` is the time
+  since the job started (heating and pauses included), `print_s` the time spent
+  printing, `eta_s` the seconds left (only while `print_stats` is `printing` or
+  `paused`), `eta_source` where it came from: `multiace` (multiACE's own estimate
+  for the file, swap time included, scaled by the file progress) or `progress`
+  (extrapolated from the progress so far, once past 5 %). All `null` when there is
+  nothing to report. The web UI computes the same figure and adds the slicer's own
+  estimate as a last fallback (`slicer`), a file-metadata lookup Klipper cannot make.
 - **`aces[i].status`** / **`slots[].status`** - device/slot busy vs idle, used to
   wait for an operation to finish (e.g. a rollback returning to `ready`).
 - **`aces[i].slots[].rfid` / `material` / `color`** - spool identity.

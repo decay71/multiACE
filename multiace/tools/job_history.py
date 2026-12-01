@@ -521,6 +521,66 @@ def find_estimate(estimates, filename, start_time):
     return max(fitting, key=lambda e: float(e.get("ts") or 0.0)) if fitting else None
 
 
+# Elapsed time and ETA of the running job. Shared by the web backend and the
+# Klipper `ace` status object, so every screen shows the same number.
+PRINT_ACTIVE_STATES = ("printing", "paused")
+#: File progress below this is too noisy to extrapolate from.
+ETA_MIN_PROGRESS = 0.05
+
+
+def positive_seconds(v):
+    """A positive, finite number of seconds, or None."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if 0 < f < float("inf") else None
+
+
+def print_timing(stats, progress, own_total_s=None, meta_total_s=None):
+    """Elapsed time and ETA of the job Klipper is running.
+
+    `stats` is print_stats' status, `progress` the file progress as a
+    fraction (virtual_sdcard).
+
+    elapsed_s   print_stats.total_duration: since the job started, heating
+                and pauses included.
+    print_s     print_stats.print_duration: time spent actually printing.
+    eta_s       seconds left, only while printing or paused.
+    eta_source  where eta_s came from, best first:
+                "multiace"  multiACE's own estimate for this file (it
+                            includes the swap time), scaled by progress;
+                "progress"  file-progress extrapolation, once the print is
+                            far enough along for it to mean something;
+                "slicer"    the slicer's estimate from the file metadata
+                            (no swap time), scaled by progress.
+    """
+    stats = stats or {}
+    out = {"elapsed_s": positive_seconds(stats.get("total_duration")),
+           "print_s": positive_seconds(stats.get("print_duration")),
+           "eta_s": None, "eta_source": None}
+    if stats.get("state") not in PRINT_ACTIVE_STATES:
+        return out
+    try:
+        progress = float(progress or 0.0)
+    except (TypeError, ValueError):
+        progress = 0.0
+    progress = min(max(progress, 0.0), 1.0)
+    if progress >= 1.0:
+        return out
+    own, meta = positive_seconds(own_total_s), positive_seconds(meta_total_s)
+    if own:
+        out["eta_s"], out["eta_source"] = own * (1.0 - progress), "multiace"
+    elif out["print_s"] and progress >= ETA_MIN_PROGRESS:
+        out["eta_s"] = out["print_s"] / progress - out["print_s"]
+        out["eta_source"] = "progress"
+    elif meta:
+        out["eta_s"], out["eta_source"] = meta * (1.0 - progress), "slicer"
+    if out["eta_s"] is not None:
+        out["eta_s"] = round(out["eta_s"])
+    return out
+
+
 def attach_estimates(rows, estimates):
     """Add `estimate` and `accuracy` to every History row that has a
     remembered estimate: the latest one filed for that file name before
