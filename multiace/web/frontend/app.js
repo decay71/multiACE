@@ -8509,8 +8509,11 @@ createApp({
       const times = rep && rep.event_times;
       const haveT = Array.isArray(times) && times.length === n;
       const bgs = rep && rep.bg_swap;
-      const minW = Number((bgs && bgs.min_window_min) || 3);
-      const saving = Number((bgs && bgs.inline_saving_s) || 90);
+      // 0 is a real value (the post-processor ships min window 0): only a
+      // missing field falls back, never a falsy one.
+      const num = (v, dflt) => (v === null || v === undefined || !isFinite(Number(v))) ? dflt : Number(v);
+      const minW = num(bgs && bgs.min_window_min, 3);
+      const saving = num(bgs && bgs.inline_saving_s, 90);
       const bgSet = new Set(headBgHeads().map(Number));
       // multi: only lane-concurrent MMUs carry a bg swap (null = all)
       const units = (bgs && Array.isArray(bgs.units)) ? new Set(bgs.units.map(Number)) : null;
@@ -8549,8 +8552,15 @@ createApp({
       // leaves enabled_heads empty when none are possible)
       if (multiTopology() && !headBgHeads().length) return null;
       const live = (hp === "loadout") ? preflight.copyPlan : proposalCopyPlan(hp);
-      if (live && live.targets) {
-        const st = _bgStatsFor(live.targets);
+      let targets = live && live.targets;
+      // With copies off (max_copies 1, the default) the planner returns no
+      // targets, so an edited loadout kept the server's count while its
+      // swap count followed the edit. The loadout rates what the table shows.
+      if (!targets && hp === "loadout" && live) {
+        targets = _targetsWithCopies(_headEffectiveAssignment(), headCopiesEffective());
+      }
+      if (targets) {
+        const st = _bgStatsFor(targets);
         return st.unloads > 0 ? st : null;
       }
       const p = preflight.report && preflight.report.plans
