@@ -1728,7 +1728,14 @@
                    v-model.number="printCtlDraft.speed"
                    @input="printCtlSlide('speed', printCtlDraft.speed)"
                    @change="printCtlRelease('speed', printCtlDraft.speed)">
-            <b>{{ printCtl.speed_factor }} %</b>
+            <span class="pc-pct">
+              <input type="number" class="pc-pct-in" step="1"
+                     :min="printCtlLimits.ranges.speed.min" :max="printCtlLimits.ranges.speed.max"
+                     :value="printCtlPctShown('speed')"
+                     @input="printCtlPctDraft['speed'] = $event.target.value"
+                     @blur="printCtlPctDraft['speed'] = null"
+                     @change="printCtlPctSend('speed', $event)"> %
+            </span>
             <button class="pc-reset" @click.prevent="printCtlReset('speed')"
                     :title="t('ui.control.reset_hint')">100 %</button>
           </label>
@@ -1739,7 +1746,14 @@
                    v-model.number="printCtlDraft.flow"
                    @input="printCtlSlide('flow', printCtlDraft.flow)"
                    @change="printCtlRelease('flow', printCtlDraft.flow)">
-            <b>{{ printCtl.extrude_factor }} %</b>
+            <span class="pc-pct">
+              <input type="number" class="pc-pct-in" step="1"
+                     :min="printCtlLimits.ranges.flow.min" :max="printCtlLimits.ranges.flow.max"
+                     :value="printCtlPctShown('flow')"
+                     @input="printCtlPctDraft['flow'] = $event.target.value"
+                     @blur="printCtlPctDraft['flow'] = null"
+                     @change="printCtlPctSend('flow', $event)"> %
+            </span>
             <button class="pc-reset" @click.prevent="printCtlReset('flow')"
                     :title="t('ui.control.reset_hint')">100 %</button>
           </label>
@@ -1749,7 +1763,14 @@
                    v-model.number="printCtlDraft.fan"
                    @input="printCtlSlide('fan', printCtlDraft.fan)"
                    @change="printCtlRelease('fan', printCtlDraft.fan)">
-            <b>{{ printCtl.fan }} %</b>
+            <span class="pc-pct">
+              <input type="number" class="pc-pct-in" step="1"
+                     :min="printCtlLimits.ranges.fan.min" :max="printCtlLimits.ranges.fan.max"
+                     :value="printCtlPctShown('fan')"
+                     @input="printCtlPctDraft['fan'] = $event.target.value"
+                     @blur="printCtlPctDraft['fan'] = null"
+                     @change="printCtlPctSend('fan', $event)"> %
+            </span>
             <button class="pc-reset" @click.prevent="printCtlReset('fan')">0 %</button>
           </label>
 
@@ -1818,7 +1839,14 @@
                      v-model.number="printCtlDraft[f]"
                      @input="printCtlSlide(f, printCtlDraft[f])"
                      @change="printCtlRelease(f, printCtlDraft[f])">
-              <b>{{ Math.round(printCtl.enclosure[f]) }} %</b>
+              <span class="pc-pct">
+                <input type="number" class="pc-pct-in" step="1" min="0" max="100"
+                       :disabled="!!enclosureLock || printCtlBusy !== ''"
+                       :value="printCtlPctShown(f)"
+                       @input="printCtlPctDraft[f] = $event.target.value"
+                       @blur="printCtlPctDraft[f] = null"
+                       @change="printCtlPctSend(f, $event)"> %
+              </span>
             </label>
             <p v-if="enclosureLock" class="muted small">{{ enclosureLock }}</p>
             <p v-else-if="enclosureHint" class="muted small">{{ enclosureHint }}</p>

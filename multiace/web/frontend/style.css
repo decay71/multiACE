@@ -2299,6 +2299,9 @@ body:has(.panel) .overlay .dialog {
 .pc-row > span:first-child { min-width: 6rem; }
 .pc-row input[type=range] { flex: 1; min-width: 4rem; accent-color: var(--accent); }
 .pc-row b { min-width: 4rem; text-align: right; font-variant-numeric: tabular-nums; }
+.pc-pct { display: inline-flex; align-items: center; justify-content: flex-end; gap: .25rem;
+  min-width: 5.5rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pc-pct-in { width: 4.2rem; text-align: right; }
 .pc-reset { font-size: .75rem; padding: .1rem .4rem; }
 .pc-temps b { flex: 1; text-align: left; }
 .pc-temp-in { width: 5rem; }
