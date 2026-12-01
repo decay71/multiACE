@@ -10057,6 +10057,40 @@ createApp({
     function printCtlReset(verb) {
       printCtlRelease(verb, verb === "fan" ? 0 : 100);
     }
+    // Typed percentages for the Control sliders. Same pattern as the target
+    // boxes below: the box shows the readback, what the user types wins while
+    // they are in it, leaving it (blur) goes back to the readback. The value
+    // is sent on change (Enter or leaving the box) and, like the slider, is
+    // clamped to the same range the server enforces.
+    const printCtlPctDraft = reactive({speed: null, flow: null, fan: null, exhaust: null, inner: null});
+    function printCtlPctRange(verb) {
+      return printCtlLimits.ranges[verb] || {min: 0, max: 100};
+    }
+    function printCtlPctShown(verb) {
+      if (printCtlPctDraft[verb] !== null) return printCtlPctDraft[verb];
+      const e = printCtl.enclosure;
+      const v = verb === "speed" ? printCtl.speed_factor
+        : verb === "flow" ? printCtl.extrude_factor
+        : verb === "fan" ? printCtl.fan
+        : (e ? e[verb] : null);
+      return v === null || v === undefined ? "" : Math.round(v);
+    }
+    // An empty box is "nothing typed", not 0: sending 0 would stop the fan.
+    async function printCtlPctSend(verb, ev) {
+      const raw = String(ev.target.value).trim();
+      if (raw === "") return;
+      const n = Number(raw);
+      if (!Number.isFinite(n)) return;
+      const {min, max} = printCtlPctRange(verb);
+      const v = Math.min(max, Math.max(min, Math.round(n)));
+      // Show the clamped value at once; the server answer snaps it again.
+      printCtlPctDraft[verb] = v;
+      if (_ctlDebounce) { clearTimeout(_ctlDebounce); _ctlDebounce = null; }
+      printCtlDragging.value = "";
+      await sendPrintControl(verb, v);
+      // Done: show the readback again (the box may still have focus).
+      if (printCtlPctDraft[verb] === v) printCtlPctDraft[verb] = null;
+    }
     // The target boxes show the current target, so a spinner arrow steps from
     // the real value instead of from an empty box. While the user is in a
     // box the typed value wins over the readback; leaving the box (blur)
@@ -10786,6 +10820,7 @@ createApp({
       printCtlTempDraft, printCtlTempShown,
       enclosureLock, enclosureHint, enclosureModeText, lightLocked,
       printCtlSlide, printCtlRelease, printCtlReset, printCtlHeat, printCtlCancel,
+      printCtlPctDraft, printCtlPctShown, printCtlPctSend,
       sendPrintControl,
       consoleLines, consoleFollow, consoleEl, loadConsole, consoleTime,
       plugins, refreshPlugins, pluginIframeSrc,
