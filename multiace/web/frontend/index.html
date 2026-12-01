@@ -3793,8 +3793,7 @@ reboot</pre>
       <div v-if="preflight.progress && preflight.progress.running"
            class="preflight-progress preflight-progress-sticky">
         <div class="preflight-progress-label">
-          {{ stageLabel(preflight.progress.stage) }} -
-          {{ Math.round(preflight.progress.percent) }}%
+          {{ pfProgressLabel(preflight.progress) }}
         </div>
         <div class="preflight-progress-bar">
           <div class="preflight-progress-fill"

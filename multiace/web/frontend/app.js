@@ -8872,7 +8872,13 @@ createApp({
       try {
         const fd = new FormData();
         fd.append("file", f, f.name);
-        const r = await fetch(`${API}/preflight`, {method: "POST", body: fd});
+        preflight.progress = {percent: 0, stage: "upload", running: true,
+                              upload: {pct: 0, speed: 0, left: null}};
+        const r = await uploadWithProgress(`${API}/preflight`, fd, {
+          onProgress: pfUploadProgress(0, 100)});
+        // The file is on the printer; what is left is its analysis, which
+        // has no progress to show (the "loading" line covers it).
+        preflight.progress = null;
         if (!r.ok) {
           let msg = `${r.status} ${r.statusText}`;
           try { const j = await r.json(); if (j.detail) msg = j.detail; } catch (_) {}
@@ -8894,6 +8900,7 @@ createApp({
       } finally {
         uploading.value = false;
         preflight.busy  = false;
+        preflight.progress = null;
       }
     }
     // =================================================================
@@ -9166,6 +9173,73 @@ createApp({
       preflight.replaces = "";
       clearLocalPreflightJob();
     }
+    // Upload progress. fetch() cannot say how much of a request body has gone
+    // out, so the uploads the user sits and waits for go through
+    // XMLHttpRequest, whose upload.onprogress can. The speed is averaged over
+    // the last few seconds so the time left does not jump with every packet.
+    function uploadMeter() {
+      const samples = [];
+      return function (loaded, total, now) {
+        samples.push([now, loaded]);
+        while (samples.length > 2 && now - samples[0][0] > 4000) samples.shift();
+        const dt = (now - samples[0][0]) / 1000;
+        const speed = dt >= 0.5 ? (loaded - samples[0][1]) / dt : 0;
+        const left = (speed > 0 && total > loaded) ? (total - loaded) / speed : null;
+        return {loaded, total, speed, left,
+                frac: total > 0 ? Math.min(1, loaded / total) : 0};
+      };
+    }
+    // fetch() look-alike for an upload: resolves with a Response, rejects on a
+    // network error. onProgress gets {loaded, total, frac, speed, left}.
+    function uploadWithProgress(url, body, opts) {
+      const o = opts || {};
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        const meter = uploadMeter();
+        xhr.open(o.method || "POST", url);
+        for (const k of Object.keys(o.headers || {})) xhr.setRequestHeader(k, o.headers[k]);
+        if (o.onProgress) {
+          xhr.upload.onprogress = ev => {
+            if (ev.lengthComputable) o.onProgress(meter(ev.loaded, ev.total, Date.now()));
+          };
+        }
+        xhr.onload = () => {
+          const bodyless = xhr.status === 204 || xhr.status === 205 || xhr.status === 304;
+          resolve(new Response(bodyless ? null : xhr.responseText,
+                               {status: xhr.status, statusText: xhr.statusText}));
+        };
+        xhr.onerror   = () => reject(new TypeError("Network error"));
+        xhr.onabort   = () => reject(new TypeError("Upload aborted"));
+        xhr.ontimeout = () => reject(new TypeError("Upload timed out"));
+        xhr.send(body);
+      });
+    }
+    // Progress callback that maps an upload into the lo..hi percent band of the
+    // Preflight bar; the label shows the upload's own percent and time left.
+    function pfUploadProgress(lo, hi) {
+      return u => {
+        preflight.progress = {
+          percent: lo + (hi - lo) * u.frac, stage: "upload", running: true,
+          upload: {pct: Math.round(u.frac * 100), speed: u.speed, left: u.left}};
+      };
+    }
+    function fmtBytesPerSec(b) {
+      return b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB/s`
+                          : `${Math.max(1, Math.round(b / 1024))} kB/s`;
+    }
+    // "Uploading to printer - 42% - 1.2 MB/s - ~1 min left"
+    function pfProgressLabel(p) {
+      if (!p) return "";
+      const label = stageLabel(p.stage);
+      const u = p.upload;
+      if (!u) return `${label} - ${Math.round(p.percent)}%`;
+      let out = `${label} - ${u.pct}%`;
+      if (u.left != null && u.speed > 0) {
+        out += ` - ${fmtBytesPerSec(u.speed)} - ` +
+               t("ui.preflight.upload_left", {time: fmtDuration(Math.max(1, u.left))});
+      }
+      return out;
+    }
     function stageLabel(stage) {
       const map = {
         queued:            t("ui.preflight.stage_queued"),
@@ -9333,11 +9407,12 @@ createApp({
     async function keepQueueOriginal(id) {
       if (!id || !preflightFile || typeof CompressionStream === "undefined") return;
       try {
-        preflight.progress = {percent: 95, stage: "upload", running: true};
+        preflight.progress = {percent: 96, stage: "upload", running: true};
         const gz = await new Response(
           preflightFile.stream().pipeThrough(new CompressionStream("gzip"))).blob();
-        await fetch(`${API}/queue/${encodeURIComponent(id)}/original`, {
-          method: "PUT", headers: {"Content-Type": "application/gzip"}, body: gz});
+        await uploadWithProgress(`${API}/queue/${encodeURIComponent(id)}/original`, gz, {
+          method: "PUT", headers: {"Content-Type": "application/gzip"},
+          onProgress: pfUploadProgress(96, 100)});
       } catch (_) {}
     }
     // queue=true stages the rewritten file in the print queue instead of
@@ -9416,7 +9491,8 @@ createApp({
             percent: Number(msg.percent || 0),
             stage:   String(msg.stage || ""), running: true};
         });
-        preflight.progress = {percent: 90, stage: "upload", running: true};
+        preflight.progress = {percent: 90, stage: "upload", running: true,
+                              upload: {pct: 0, speed: 0, left: null}};
         await noteEstimate(mode, headPlan);
         const fd = new FormData();
         const baseName = rep.filename || preflightFile.name;
@@ -9443,7 +9519,10 @@ createApp({
         if (queue) fd.append("path", QUEUE_DIR);
         fd.append("print", queue ? "false" : "true");
         fd.append("file", j.blob, stagedName);
-        const r = await fetch("/server/files/upload", {method: "POST", body: fd});
+        // A queued file is followed by its original (keepQueueOriginal), so
+        // it only gets the lower part of the band.
+        const r = await uploadWithProgress("/server/files/upload", fd, {
+          onProgress: pfUploadProgress(90, queue ? 96 : 100)});
         const body = await r.json().catch(() => ({}));
         if (!r.ok) {
           const detail = body.error || body.detail || body.message
@@ -10802,7 +10881,7 @@ createApp({
       loadConfig, saveConfigForm, saveConfigRaw, setMode,
       tipform, loadTipform, tipformAddRow, tipformRemoveRow, saveTipform, tipformRestartPending, tipformNameOptions,
       TIPFORM_STEP_TYPES, tipformToggleBuilder, tipformAddStep, tipformRemoveStep, tipformStepsToTable, tipformStepPlaceholder, tipformInsertStock, tipformDeviceOptions,
-      preflight, closePreflight, startPreflightPrint, applyLoadout, stageLabel,
+      preflight, closePreflight, startPreflightPrint, applyLoadout, stageLabel, pfProgressLabel,
       tierLabel, tierWarn, rgbDec, sortedMapping, slicerColorsInPrintOrder,
       forcaMixed, forcaNozzleList, forcaGroups, forcaFeasible, forcaTargetHint,
       forcaSwapsDisplay, forcaBgLabel, forcaFlushG,

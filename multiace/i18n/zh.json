@@ -322,6 +322,7 @@
       "stage_inject_auto_load": "正在注入自动进料",
       "stage_print_prefs": "设置打印首选项",
       "stage_upload": "正在上传到打印机",
+      "upload_left": "约剩余 {time}",
       "stage_done": "完成",
       "skip_calibration": "跳过热床调平、流量校准和延时摄影",
       "swaps_label": "次换料",

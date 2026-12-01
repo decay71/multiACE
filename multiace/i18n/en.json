@@ -713,6 +713,7 @@
       "stage_queued": "Queued",
       "stage_rewrite": "Injecting ACE_SWAP_HEAD",
       "stage_upload": "Uploading to printer",
+      "upload_left": "~{time} left",
       "swaps_label": "swaps",
       "tier_duplicate": "duplicate ⚠",
       "tier_exact": "exact",
