@@ -46,6 +46,11 @@ For developers who want to build or update their own integration, the interface 
 - [SEND_TO_MULTIACE.md](multiace/docs/SEND_TO_MULTIACE.md) - sending a file to the printer
 - [ENGINE_API.md](multiace/docs/ENGINE_API.md) - the gcode and runtime contract
 
+### Filament cutter
+multiACE supports a filament cutter on the toolhead: set `[ace] unload_cut_macro` to your cut macro (and `unload_cut_heads` if only some heads have one), and the cut replaces the tip forming. A head with a cutter also takes part in background swaps: it cuts before it parks, the rest of the unload and the load run in the background.
+
+Thanks to **cuschie.c** for his [toolhead-integrated mechanical filament cutter for the U1](https://forum.snapmaker.com/t/u1-filament-cutter-toolhead-integrated-mechanical-filament-cutter-for-mmus/44592), which this support was built and tested with.
+
 ### Eject
 - Eject a single spool or all spools of an MMU from the dashboard or the mini panel. A head fed by that spool is unloaded first.
 - Lock spools against eject: a locked slot keeps its spool, skips "Eject all" and only ejects after confirmation. Example: keep your default filaments (like support materials) loaded and only swap the colors you need for the next print.
@@ -620,6 +625,8 @@ All content is reviewed by humans before inclusion.
 
 ## Contributors
 
+
+- **cuschie.c** - the [U1 filament cutter](https://forum.snapmaker.com/t/u1-filament-cutter-toolhead-integrated-mechanical-filament-cutter-for-mmus/44592), a mechanical cutter in the toolhead, and the testing of the cutter support.
 - **[stefanodangelo](https://github.com/stefanodangelo)** - Print Hub (control, history, favorites, queue), estimates and swap timeline, 3D preview and thumbnails, notifications, shorter background swaps, test harness and CI.
 - **[docx-tech](https://github.com/docx-tech)** - arrival hold for background swaps, dock purge setting, lean flush, no needless cool-down on the same head, long test runs and benchmarks, USB section of this README.
 - **[tobecwb](https://github.com/tobecwb/ace2k)** - the ace2k firmware and its flasher.
