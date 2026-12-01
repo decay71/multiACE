@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Preview the docs site (wiki/ + mkdocs.yml) locally, with live reload.
+# Preview the wiki (wiki/) locally, with live reload.
 # Usage: scripts/preview_wiki.sh [port]
 # The venv lives in a temp folder, so nothing is written to the repo.
 set -euo pipefail
@@ -26,6 +26,6 @@ if ! cmp -s "$req" "$work/installed.txt"; then
 fi
 
 export NO_MKDOCS_2_WARNING=1
-echo "Open http://127.0.0.1:$port/multiACE/"
-cd "$root"
-exec "$bin/python" -m mkdocs serve -a "127.0.0.1:$port"
+echo "Open http://127.0.0.1:$port/Home/"
+"$bin/python" "$root/scripts/wiki_conf.py" "$root/wiki" "$work/mkdocs.yml"
+exec "$bin/python" -m mkdocs serve -f "$work/mkdocs.yml" -a "127.0.0.1:$port"

@@ -1,4 +1,4 @@
-# Preview the docs site (wiki/ + mkdocs.yml) locally, with live reload.
+# Preview the wiki (wiki/) locally, with live reload.
 # Usage: scripts\preview_wiki.ps1 [-Port 8000]
 # The venv lives in a temp folder, so nothing is written to the repo.
 param([int]$Port = 8000)
@@ -22,6 +22,8 @@ if (-not (Test-Path $stamp) -or (Get-Content $req -Raw) -ne (Get-Content $stamp 
 }
 
 $env:NO_MKDOCS_2_WARNING = '1'
-Write-Host "Open http://127.0.0.1:$Port/multiACE/"
-Push-Location $root
-try { & $py -m mkdocs serve -a "127.0.0.1:$Port" } finally { Pop-Location }
+Write-Host "Open http://127.0.0.1:$Port/Home/"
+$conf = Join-Path $work 'mkdocs.yml'
+& $py (Join-Path $root 'scripts\wiki_conf.py') (Join-Path $root 'wiki') $conf
+if ($LASTEXITCODE -ne 0) { throw 'could not build mkdocs.yml' }
+& $py -m mkdocs serve -f $conf -a "127.0.0.1:$Port"

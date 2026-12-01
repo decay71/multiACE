@@ -5,6 +5,3 @@ __pycache__/
 /dist/
 # Scratch config created by scripts/run-dev-ui
 .devdata/
-
-# MkDocs build output (mkdocs.yml)
-site/

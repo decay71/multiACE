@@ -10,7 +10,7 @@ Take the newest one on the [download page](https://postapocalyptic-diy.com/mult1
 
 ## Which repository is which?
 
-[decay71/multiACE](https://github.com/decay71/multiACE) is multiACE+ itself: the code, the releases, the issues and these docs. [decay71/SnapmakerU1-Extended-Firmware](https://github.com/decay71/SnapmakerU1-Extended-Firmware) builds the firmware images that have multiACE+ already inside. The [official site](https://postapocalyptic-diy.com/multiace/) hosts the guide, the image downloads and the ready-made cable.
+[decay71/multiACE](https://github.com/decay71/multiACE) is multiACE+ itself: the code, the releases, the issues and this wiki. [decay71/SnapmakerU1-Extended-Firmware](https://github.com/decay71/SnapmakerU1-Extended-Firmware) builds the firmware images that have multiACE+ already inside. The [official site](https://postapocalyptic-diy.com/multiace/) hosts the guide, the image downloads and the ready-made cable.
 
 ## Can I use it with just one ACE?
 

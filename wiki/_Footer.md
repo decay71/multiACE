@@ -1,0 +1,1 @@
+multiACE+ is a community project, provided without warranty under GPL-3.0. Use it at your own risk. [Report a problem](https://github.com/decay71/multiACE/issues/new/choose) · [Official site](https://postapocalyptic-diy.com/multiace/) · [Edit these pages](https://github.com/decay71/multiACE/tree/docs/wiki/wiki)

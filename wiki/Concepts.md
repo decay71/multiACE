@@ -1,12 +1,12 @@
 # Concepts
 
-This page explains the handful of ideas the rest of these docs rely on. If you know how the U1 handles filament and what an MMU is, it takes about five minutes.
+This page explains the handful of ideas the rest of the wiki relies on. If you know how the U1 handles filament and what an MMU is, it takes about five minutes.
 
 ## The parts
 
 The Snapmaker U1 has four **heads** (toolheads), T1 to T4, and each one has its own extruder and a filament sensor. On a stock printer each head is fed from a spool on its side feeder.
 
-multiACE+ adds up to four **MMUs**, which means filament changers such as an ACE Pro, an ACE 2 Pro or a CFS Nano. These docs also call a connected MMU a **unit**. Each MMU has four **slots**, so you can have up to 16 spools. Every unit gets a **place**, MMU 1 to MMU 4, in the [Devices tab](Devices-and-Drivers.md). The unit keeps that place even if you plug it into a different USB port.
+multiACE+ adds up to four **MMUs**, which means filament changers such as an ACE Pro, an ACE 2 Pro or a CFS Nano. The wiki also calls a connected MMU a **unit**. Each MMU has four **slots**, so you can have up to 16 spools. Every unit gets a **place**, MMU 1 to MMU 4, in the [Devices tab](Devices-and-Drivers.md). The unit keeps that place even if you plug it into a different USB port.
 
 The filament runs from a slot through a PTFE tube to a head. When several tubes join into one on the way, the junction is called the **hub**. In practice that is a splitter or a combiner. When an MMU pulls filament back far enough that the tip waits inside the MMU, the filament sits at its **park position**.
 

@@ -1,10 +1,11 @@
-name: Docs
+name: Wiki
 
-# The docs live in wiki/ on the docs/wiki branch and are built with MkDocs
-# (mkdocs.yml). A push there builds them in strict mode and publishes the
-# site to GitHub Pages. Pull requests that touch them only run the build.
+# The wiki pages live in wiki/ on the docs/wiki branch. A push there checks
+# them and publishes them to the GitHub wiki. Pull requests that touch them
+# only run the check.
 #
-# One-time setup: Settings -> Pages -> Source -> "GitHub Actions".
+# One-time setup: the wiki repository only exists once a first page has been
+# created in the GitHub UI (Wiki tab -> Create the first page).
 
 on:
   push:
@@ -12,14 +13,12 @@ on:
       - docs/wiki
     paths:
       - 'wiki/**'
-      - 'mkdocs.yml'
-      - 'scripts/wiki-requirements.txt'
+      - 'scripts/*wiki*'
       - '.github/workflows/wiki.yml'
   pull_request:
     paths:
       - 'wiki/**'
-      - 'mkdocs.yml'
-      - 'scripts/wiki-requirements.txt'
+      - 'scripts/*wiki*'
       - '.github/workflows/wiki.yml'
   workflow_dispatch:
 
@@ -27,11 +26,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: pages-${{ github.ref }}
+  group: wiki-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  build:
+  check:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
@@ -47,31 +46,27 @@ jobs:
       - name: Install MkDocs
         run: pip install -r scripts/wiki-requirements.txt
 
-      - name: Build (fails on broken links, anchors or pages missing from the nav)
+      - name: Check links, images and sidebar
         env:
           NO_MKDOCS_2_WARNING: '1'
-        run: mkdocs build --strict
+        run: |
+          python scripts/wiki_conf.py wiki "$RUNNER_TEMP/mkdocs.yml"
+          mkdocs build --strict -f "$RUNNER_TEMP/mkdocs.yml"
 
-      - name: Upload site
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
-
-  deploy:
-    needs: build
+  publish:
+    needs: check
     if: >-
       github.repository == 'decay71/multiACE' &&
       github.ref == 'refs/heads/docs/wiki' &&
       github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      contents: write
     steps:
-      - name: Deploy to GitHub Pages
-        id: deploy
-        uses: actions/deploy-pages@v4
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Publish to the wiki
+        env:
+          WIKI_URL: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.wiki.git
+        run: bash scripts/publish_wiki.sh wiki "$WIKI_URL"
