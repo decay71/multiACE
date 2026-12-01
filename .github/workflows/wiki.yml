@@ -1,0 +1,77 @@
+name: Docs
+
+# The docs live in wiki/ on the docs/wiki branch and are built with MkDocs
+# (mkdocs.yml). A push there builds them in strict mode and publishes the
+# site to GitHub Pages. Pull requests that touch them only run the build.
+#
+# One-time setup: Settings -> Pages -> Source -> "GitHub Actions".
+
+on:
+  push:
+    branches:
+      - docs/wiki
+    paths:
+      - 'wiki/**'
+      - 'mkdocs.yml'
+      - 'scripts/wiki-requirements.txt'
+      - '.github/workflows/wiki.yml'
+  pull_request:
+    paths:
+      - 'wiki/**'
+      - 'mkdocs.yml'
+      - 'scripts/wiki-requirements.txt'
+      - '.github/workflows/wiki.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: scripts/wiki-requirements.txt
+
+      - name: Install MkDocs
+        run: pip install -r scripts/wiki-requirements.txt
+
+      - name: Build (fails on broken links, anchors or pages missing from the nav)
+        env:
+          NO_MKDOCS_2_WARNING: '1'
+        run: mkdocs build --strict
+
+      - name: Upload site
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    if: >-
+      github.repository == 'decay71/multiACE' &&
+      github.ref == 'refs/heads/docs/wiki' &&
+      github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4
