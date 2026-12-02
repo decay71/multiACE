@@ -4,8 +4,6 @@ The Calibration tab measures the tube path from each MMU slot to its head, and s
 
 The calibration was built by [physicsG](https://github.com/physicsG).
 
-![The Calibration tab](images/ui/calibration.png)
-
 ## The terms
 
 **Park position** is where the MMU holds the filament after pulling it in. All distances are measured from there.
@@ -26,6 +24,8 @@ The printer must be idle and nothing else may be moving filament. Nothing is hea
 
 Choose the MMU, the slot to measure through and the toolhead it feeds. Each slot shows its state: *not calibrated*, *own values* or *uses the MMU values*.
 
+![Calibration, step 1: choosing the route](images/ui/calibration-setup.png)
+
 ## Step 2: Calibrate
 
 **Measure this route** runs three stages:
@@ -36,9 +36,13 @@ Choose the MMU, the slot to measure through and the toolhead it feeds. Each slot
 
 The tip position comes from the unit's encoder or measuring wheel. A unit without one shows a time-based estimate.
 
+![Calibration, step 2: pulling the filament back until the tip is clear of the hub](images/ui/calibration-calibrate.png)
+
 ## Step 3: Results
 
 The Results panel shows the measured toolhead distance, hub clearance and margin next to the values currently saved. Under **Save for**, choose **Only Slot n** or **All slots of MMU n**. The second choice usually makes sense, because all slots share the tube from the hub to the head. **Save to config** writes the values into an `[ace N]` section of `ace.cfg` and keeps a backup of the old config.
+
+![Calibration, results: measured values, margins and what will be saved](images/ui/calibration-results.png)
 
 ## Step 4: Verify
 
@@ -69,3 +73,5 @@ swap_retract_length_2: 950
 ```
 
 You can also edit these under Config → Settings → **Per-slot bowden overrides**.
+
+![Per-MMU overrides, with the per-slot bowden overrides folded open](images/ui/per-mmu-overrides.png)

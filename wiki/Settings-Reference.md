@@ -112,6 +112,8 @@ The mode itself is set in the web UI or with `SET_ACE_MODE`, and is stored in `a
 
 Per-MMU drying values are set under **Per-MMU overrides**.
 
+![Per-MMU overrides for one MMU](images/ui/per-mmu-overrides.png)
+
 ## Print safety
 
 | UI label | Option | Default | What it does |

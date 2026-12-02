@@ -32,6 +32,8 @@ At the top, **Measured swap time** shows how long your swaps really take, broken
 
 The queue holds prints you've prepared but not started. **Add to queue** in the preflight prepares a file and puts it here. Nothing in the queue starts on its own.
 
+![Print Hub → Queue](images/ui/queue.png)
+
 Each entry offers these actions:
 
 - **Launch** checks that the spools the print needs are still loaded. If any are missing, it shows which ones to put back, or lets you prepare the file again.
@@ -43,6 +45,8 @@ Each entry offers these actions:
 ## Favorites
 
 Favorites lists the prints you've starred in History. A favourite can still be reprinted after it has dropped out of History, as long as its file is still on the printer.
+
+![Print Hub → Favorites](images/ui/favorites.png)
 
 ## 3D preview
 

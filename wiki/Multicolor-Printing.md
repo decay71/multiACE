@@ -12,13 +12,21 @@ There are four ways to turn a slicer file into a print that uses more filaments 
 ## Web preflight (recommended)
 
 1. Slice in Snapmaker Orca as usual, then **export** the G-code instead of sending it to the printer.
+
+   ![Exporting the G-code from Snapmaker Orca](images/ui/slicer-export.png)
+
 2. On the Dashboard, click **G-code** at the top right and choose the file.
+
+   ![The G-code button in the top bar](images/ui/gcode-button.png)
+
 3. The preflight opens. It matches every slicer colour to a loaded spool, plans each swap and shows a 3D preview.
 4. Check the assignment, then click **Print**, or **Add to queue** to start it later.
 
 The needed spools don't have to be loaded beforehand. The preflight loads them at print start, several heads at once where it can.
 
 ### What the preflight shows
+
+![The G-code preflight, with the loadout, the slicer colours and the plan options](images/ui/preflight.png)
 
 The estimate shows the print time and number of swaps. It learns from the swaps your printer actually performs, so it gets more accurate over time. A swap timeline shows where in the print each swap happens. In the **Printer** section you assign materials, just as in the slicer.
 
@@ -27,6 +35,8 @@ Below that are the print options. These include **Bed mesh**, the timelapse came
 ### Optimize layout and loadout
 
 **Optimize Layout & Loadout** suggests which spools to put where so the print needs fewer swaps and less time. Re-sort your spools to match the suggestion. Spools without RFID take the new colours when you press **Apply**. Locked slots stay where they are.
+
+![A suggested loadout with its estimate and the slot assignment](images/ui/optimize.png)
 
 With **max. copies per colour** set to 2 or more, a second spool of the same colour on another head can stand in and save swaps. **exact colour only** limits this to identical colours.
 
@@ -39,6 +49,8 @@ This route skips the export and upload steps.
 3. Slice with it and send the file straight to the printer.
 
 In this profile, filaments 1 to 4 are the four heads, and every further filament is one MMU slot. Filament 5 is MMU 1 slot 1, filament 6 is MMU 1 slot 2, filament 9 is MMU 2 slot 1, and so on, up to filament 20. The printer loads each slot the first time it is used. If your spools sit in other slots, change the mapping in the table **Slicer filament → MMU / Slot** in the same section. **Back to the default slot** resets a row. You can't change the mapping during a print.
+
+![The slicer filament to MMU slot table](images/ui/slot-mapping.png)
 
 A file sliced with the *stock* profile and sent straight to the printer isn't enough with several MMUs or in head mode. multiACE+ can't tell which slot a head should use, and it tells you to send the file through the preflight.
 

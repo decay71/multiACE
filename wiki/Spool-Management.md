@@ -17,7 +17,11 @@ How it behaves depends on the **Spool mode** in Config → Settings:
 
 Here you view, edit and create spools, and assign them to slots. A slot refers to a spool, so a spool you take out and put back keeps its remaining weight. **New spool from this slot** creates an entry from what a slot already knows: material, colour and the SKU from its tag. **Export** and **Import** back up the table or move it to another printer.
 
-Spools assigned this way show as **SPOOL** on the Dashboard. Only in Local mode is the weight deducted live during the print.
+Spools assigned this way show as **SPOOL** on the Dashboard, with their remaining weight.
+
+![An MMU card on the Dashboard, with SPOOL, SET and RFID slots](images/ui/spool-dashboard.png)
+
+Only in Local mode is the weight deducted live during the print.
 
 The weight is an estimate based on the extruded length, purge included. Now and then, weigh a spool and enter the real value with **Correct weight**.
 
@@ -26,6 +30,8 @@ The weight is an estimate based on the extruded length, purge included. Now and 
 A tag-carrying spool binds to its table entry automatically in one of two ways.
 
 **By SKU.** If the tag carries a SKU, it is matched to the SKU field of a spool in your table. For an unknown SKU, create the entry through the Dashboard's filament editor.
+
+![The filament editor for a slot](images/ui/spool-add.png)
 
 **By card UID.** Every tag has a unique chip ID, whether it is a Bambu, Snapmaker, Anycubic, OpenSpool or blank tag. When you assign a spool with an unknown chip by hand, multiACE+ offers to remember the UID, so the spool binds itself next time. One tag code can belong to only one spool. A tag without any readable code has to be assigned by hand each time.
 
