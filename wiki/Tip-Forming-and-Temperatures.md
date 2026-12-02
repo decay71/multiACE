@@ -85,7 +85,7 @@ default: 57@400, 3@1500, -27@2700, -5.5@40, -37.5@1500
 soft:    5@600, -27@2700, -5.5@40, -37.5@1500
 ```
 
-Firmware 1.6 and later use a different stock sequence. With `stock_pull_table` on, multiACE+ reads it at runtime from `CONTROL_RETRACT_ACTION`, so you don't need to copy it. The **Stock** button in the web editor still inserts the 1.5 sequence above.
+Firmware 1.6 and later use a different stock sequence. With `stock_pull_table` on, multiACE+ reads it at runtime from `CONTROL_RETRACT_ACTION`, so you don't need to copy it. From 1.99 on, the **Stock** button in the web editor inserts the installed firmware's sequence. Older versions insert the 1.5 sequence above.
 
 A Prusa-style ramming sequence. It is a starting point, not a calibrated profile:
 

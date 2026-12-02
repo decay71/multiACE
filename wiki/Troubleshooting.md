@@ -112,7 +112,7 @@ New code needs a Klipper service restart or a reboot. A firmware restart from Fl
 
 ## A mode switch is refused
 
-`SET_ACE_MODE` says *Cannot switch mode! Filament still loaded in: …*. Unload those heads first. Switching between multi and head takes effect at once. Only a switch to or from normal needs a Klipper restart, and the web UI says so.
+`SET_ACE_MODE` says *Cannot switch mode! Filament still loaded in: …*. Unload those heads first. Switching between multi and head takes effect at once. Only a switch to or from normal needs a printer reboot, because the stock files are swapped. The web UI says so.
 
 ## The display shows the wrong filament
 
