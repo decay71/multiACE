@@ -30,13 +30,15 @@ This setup was refined by [docx-tech](https://github.com/docx-tech).
 1. On the Dashboard, tick **BG** on every head card whose dock has the open bottom. This tells multiACE+ the tip-forming purge can fall through it.
 2. In Config → Settings, pick the **Background swap mode**:
    - **Full** does the unload, load and prime in the background. It needs the open dock, because the prime runs through it.
-   - **Transport** does the unload and feeds the new filament to the head's sensor. Gripping and priming happen when the head is picked up. This works without an open dock.
+   - **Transport** does the unload and feeds the new filament to the head's sensor. Gripping and priming happen when the head is picked up.
    - **Unload only** does only the unload in the background. The load happens when the head is picked up.
+
+   Transport and Unload only don't need the open dock, but they still need something that catches the purge. The unload forms the tip in the dock (the forward pushes of the pull and the cold pull), so a small chute is enough, and a closed dock is not. Only Full adds the larger prime purge.
 
    You can't change the mode during a print. Run the preflight again after changing it.
 3. If you like, switch on **Background load at print start**. Every second head then loads in the background while the head before it loads normally, which shortens the start of a print.
 
-An arriving head waits in the dock until its grip and prime are done, instead of crossing the bed half-loaded.
+An arriving head waits in the dock until the grip is done, instead of crossing the bed half-loaded. It doesn't wait for the prime to finish. The rest of the prime is cut short at the pick and topped up at the chute. The wait also has a time limit.
 
 ## Keeping it clean
 

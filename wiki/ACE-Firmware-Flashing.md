@@ -24,7 +24,7 @@ You can update or replace the firmware of your ACE units from the web UI, withou
 3. Press **Dry run** first. It checks that the file can be read and the unit answers, without writing anything.
 4. Press **Flash…** and confirm. The progress shows on the card. Don't unplug or power off the unit while it runs.
 
-When the unit reports the new version, you're done. After flashing ace2k, the port is handed to the ace2k driver and Klipper restarts. Remember to switch that driver on in the [Devices tab](Devices-and-Drivers.md#drivers).
+When the unit reports the new version, you're done. After flashing ace2k, the port is handed to the ace2k driver and Klipper restarts. You don't need to switch the driver on yourself, because the flash already writes `enable_ace2k` and `ace2k_ports` before Klipper restarts.
 
 **Force** flashes even when the unit already reports the target version, which is useful for testing or repair. If you don't use it, a unit already on the target version is skipped.
 
@@ -32,7 +32,7 @@ More background is in [ACE2_FLASH.md](https://github.com/decay71/multiACE/blob/m
 
 ## Flashing an ACE Pro
 
-The ACE Pro is flashed through its bootloader with a raw `.bin` file you supply, such as the OpenCubic community firmware. To roll back, flash the stock image the same way. Details are in [GEN1_FLASH.md](https://github.com/decay71/multiACE/blob/main/multiace/docs/GEN1_FLASH.md).
+The ACE Pro is flashed through its bootloader. Only images on the tested list can be flashed, and multiACE+ checks each one by md5. Today that is Godless50's CV1.3.871 (an OpenCubic base with a UID stub and tag tunnel) and the stock 1.3.863, which you flash to go back. A plain OpenCubic file is refused. Details are in [GEN1_FLASH.md](https://github.com/decay71/multiACE/blob/main/multiace/docs/GEN1_FLASH.md).
 
 ## If a unit stays in its bootloader
 

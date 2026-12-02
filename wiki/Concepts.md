@@ -55,7 +55,7 @@ The web UI, the console messages and the logs count from 1 (MMU 1, slot 1, head 
 Three kinds of restart come up, and they do different things:
 
 - **Restart Firmware** (a button in the Devices tab and in Fluidd) restarts Klipper's firmware side. It applies changes to unit places and drivers.
-- **Klipper restart** (a service restart) reloads Klipper's Python code. You need it after an update or after editing `[ace_tipform]` by hand. A firmware restart does *not* load new code.
+- **Klipper restart** (a service restart) reloads Klipper's Python code. You need it after an update, because a firmware restart does *not* load new code. After editing `[ace_tipform]` by hand, `ACE_TIPFORM_RELOAD` or a firmware restart is enough, since the config is read again.
 - **Printer reboot** (full power off and on) is needed after enabling persistent updates (`/oem/.debug`), when clearing calibration values, and as the last step of a [clean reset](Troubleshooting.md#reset-to-a-clean-state).
 
 ## Spool identity

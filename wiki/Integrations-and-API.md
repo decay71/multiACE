@@ -22,7 +22,7 @@ There are three ways to use multiACE+ from OrcaSlicer: the multiACE+ plugin, the
 
 ## On-printer touchscreen
 
-[physicsG's HelixScreen fork](https://github.com/physicsG/helixscreen) adds multiACE+ support to [HelixScreen](https://github.com/prestonbrown/helixscreen), which replaces the stock U1 touchscreen UI. It is a community project in beta.
+[HelixScreen](https://github.com/prestonbrown/helixscreen) replaces the stock U1 touchscreen UI, and its regular release supports multiACE+.
 
 ## paxx Extended Firmware
 

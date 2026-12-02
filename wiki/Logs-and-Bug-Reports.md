@@ -12,7 +12,7 @@ Every report needs the startup banner. Run this on the printer:
 grep -h -m1 "\[multiACE\] Version" /home/lava/printer_data/logs/klippylogs/klippy.log /home/lava/printer_data/logs/klippy.log 2>/dev/null
 ```
 
-It prints a line like `[multiACE] Version 1.97 build=a1b2c3d4 core=a1b2c3d file=…`. The `build=` part identifies the exact build. `ACEG__Status` shows the same information in the console.
+It prints a line like `[multiACE] Version <number> build=a1b2c3d4 core=a1b2c3d file=…`. The `build=` part identifies the exact build. `ACEG__Status` shows the same information in the console.
 
 ## The logs
 

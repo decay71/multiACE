@@ -62,15 +62,15 @@ Every pause can be resumed. Do what the message says, then press **Resume**. A s
 | *Load jam on Head …* / *Feed error on Head …* | the load or feed failed during the print | reload via the display or web, then resume |
 | *Runout on Head …* | the spool is empty | reload filament, then resume. [Quad Replenish](Print-Safety-and-Recovery.md#quad-replenish) can do this automatically. |
 
+A message that says *the filament end has left the MMU* is only a note, not a pause. The spool is empty or the strand broke. The rest of the filament in the tube is still printed, and the pause comes later as a runout at the head.
+
 ### Flow while printing
 
 | Message starts with | What happened | What to do |
 |---|---|---|
 | *Sustained back-pressure on Head …* | the lane resists feeding (chewing or a clog building up) | check the spool, tube and nozzle, then resume |
-| *Head … is extruding without flow* | the nozzle prints air: the strand broke or isn't gripped | reload the head, then resume |
 | *Head … is printing against heavy resistance* | the filament is grinding instead of flowing | check the spool, tube and nozzle, then resume |
 | *Feed-assist could not be armed* / *feed assist stopped* | the ACE can't push this lane (an ACE 2 can't freewheel) | fix the MMU (jam, busy, empty slot), then resume |
-| *the filament end has left the MMU* | the spool is empty or the strand broke | the rest in the tube is still printed, then the print pauses at the head |
 | *the buffer plunger of this lane stays at its full end* | the buffer plunger is stuck | make sure the plunger moves freely |
 
 These pauses come from [Air-Print Detection](Print-Safety-and-Recovery.md#air-print-detection) and the feed-assist watch.
@@ -102,9 +102,9 @@ The message is *this print was sent straight from the slicer, without multiACE l
 
 Short serial errors in the console are normal. multiACE+ retries and reconnects on its own. If they keep coming, or you see *USB unstable, expected … MMUs, found …* or *CASCADE detected*, the cause is almost always physical: a cable, the hub or power. Try a powered hub, shorter cables, and on home-made cables twisted data wires. `ACE_USB_STATS` shows connection counts, and `multiace_usb.log` records every connect and disconnect.
 
-## "Timer too close" or homing error 0003-0528
+## Homing error 0003-0528
 
-These come from timing between the printer's controllers, and they are more likely on a busy system. Set `trsync_timeout: 0.250` under `[ace]` and restart Klipper. multiACE+ also preloads Klipper into memory at boot to avoid this (`S59multiace-prewarm`). To switch that off, create the file `printer_data/config/extended/multiace/prewarm.disabled`.
+Homing error 0003-0528 comes from timing between the printer's controllers, and it is more likely on a busy system. Set `trsync_timeout: 0.250` under `[ace]` and restart Klipper. That setting only covers this homing error. "Timer too close" is a different problem. multiACE+ also preloads Klipper into memory at boot to avoid this (`S59multiace-prewarm`). To switch that off, create the file `printer_data/config/extended/multiace/prewarm.disabled`.
 
 ## Old code still runs after an update
 
@@ -112,7 +112,7 @@ New code needs a Klipper service restart or a reboot. A firmware restart from Fl
 
 ## A mode switch is refused
 
-`SET_ACE_MODE` says *Cannot switch mode! Filament still loaded in: …*. Unload those heads first. The mode change itself needs a Klipper restart, and the web UI says so.
+`SET_ACE_MODE` says *Cannot switch mode! Filament still loaded in: …*. Unload those heads first. Switching between multi and head takes effect at once. Only a switch to or from normal needs a Klipper restart, and the web UI says so.
 
 ## The display shows the wrong filament
 

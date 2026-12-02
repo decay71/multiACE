@@ -107,7 +107,7 @@ To see exactly which build is running, look in the Fluidd console or run this on
 grep -h -m1 "\[multiACE\] Version" /home/lava/printer_data/logs/klippy.log
 ```
 
-The line looks like `[multiACE] Version 1.97 build=… core=… file=…`. Then continue with step 6 of the [Quickstart](Quickstart.md#6-give-each-unit-its-place).
+The line looks like `[multiACE] Version <number> build=… core=… file=…`. Then continue with step 6 of the [Quickstart](Quickstart.md#6-give-each-unit-its-place).
 
 ## Updating
 

@@ -1,8 +1,8 @@
 name: Wiki
 
-# The wiki pages live in wiki/ on the docs/wiki branch. A push there checks
-# them and publishes them to the GitHub wiki. Pull requests that touch them
-# only run the check.
+# The wiki pages live in wiki/. A pull request that touches them runs the
+# check. A push to main (a merged pull request) checks them again and
+# publishes them to the GitHub wiki, so the wiki follows what was merged.
 #
 # One-time setup: the wiki repository only exists once a first page has been
 # created in the GitHub UI (Wiki tab -> Create the first page).
@@ -10,7 +10,7 @@ name: Wiki
 on:
   push:
     branches:
-      - docs/wiki
+      - main
     paths:
       - 'wiki/**'
       - 'scripts/*wiki*'
@@ -57,7 +57,7 @@ jobs:
     needs: check
     if: >-
       github.repository == 'decay71/multiACE' &&
-      github.ref == 'refs/heads/docs/wiki' &&
+      github.ref == 'refs/heads/main' &&
       github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:

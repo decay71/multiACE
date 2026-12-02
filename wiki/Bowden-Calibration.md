@@ -56,12 +56,16 @@ You can remove a slot's own values or the shared values of an MMU. Before it cle
 
 ## How this relates to the settings
 
-The global settings **Load length** (`load_length`) and **Retract length** (`retract_length`) are only the fallback for routes that haven't been calibrated. Calibrated values live in `[ace N]` sections, which hold the value for a whole MMU (`load_length`) or for one slot (`load_length_<slot>`), and they take precedence. N and the slot count from 0 here:
+The global settings **Load length** (`load_length`), **Retract length** (`retract_length`) and **Swap retract length** (`swap_retract_length`) are only the fallback for routes that haven't been calibrated. A calibration saves three values: `load_length`, `retract_length` (the toolhead distance) and `swap_retract_length` (the hub clearance). They are stored per MMU or per slot as `<key>_<slot>` in `[ace N]` sections, and all three take precedence over the global ones. N and the slot count from 0 here:
 
 ```ini
 [ace 0]
 load_length: 2100
+retract_length: 2050
+swap_retract_length: 900
 load_length_2: 2200   # MMU 1, slot 3
+retract_length_2: 2150
+swap_retract_length_2: 950
 ```
 
 You can also edit these under Config → Settings → **Per-slot bowden overrides**.

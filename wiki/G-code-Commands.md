@@ -85,7 +85,8 @@ MULTIACE_SET_LANGUAGE LANG=en|de|zh
 ```
 ACE_LOCATE ACE=0                   ; blink or jog a unit
 ACE_TAG_READ ACE=0 SLOT=0          ; read the tag of a slot and bind its spool
-ACE_TAG_WRITE ACE=0 SLOT=0         ; write an OpenSpool tag from the bound spool
+ACE_TAG_WRITE ACE=0 SLOT=0 [FORMAT=openspool|anycubic] [UID_SKU=0|1] [SKU=<text>] [SUBTYPE=<text>] [WEIGHT=<g>]
+                                   ; write a tag from the bound spool, in the format of tag_write_format unless FORMAT= says otherwise
 ACE_PA_CALIBRATE [HEAD=0] [FORCE=1]
 ACE_TIPFORM_RELOAD                 ; reload [ace_tipform] after a hand edit
 ```

@@ -2,7 +2,7 @@
 
 multiACE+ lets a Snapmaker U1 use up to four external filament changers at once: Anycubic ACE Pro, ACE 2 Pro and Creality CFS Nano, mixed however you like. Your four toolheads get up to sixteen filaments to choose from. The printer can swap colours in the middle of a print, refill an empty spool from another slot, and keep track of your spools. A web UI at `http://<printer-ip>/multiace/` shows all of it.
 
-This wiki covers the current release line (1.97). It is a step-by-step companion to the [official guide](https://postapocalyptic-diy.com/multiace/) and the [README](https://github.com/decay71/multiACE#readme), and it covers the same ground in the order you'll need it.
+This wiki covers the current release. It is a step-by-step companion to the [official guide](https://postapocalyptic-diy.com/multiace/) and the [README](https://github.com/decay71/multiACE#readme), and it covers the same ground in the order you'll need it.
 
 ## Where to start
 
@@ -21,4 +21,4 @@ You need a Snapmaker U1 on stock firmware 1.4 to 2.1 or on the paxx Extended Fir
 
 ## About this wiki
 
-The pages live in the `wiki/` folder of the [`docs/wiki` branch](https://github.com/decay71/multiACE/tree/docs/wiki/wiki), and every push to that branch publishes them here. To fix a mistake, open a pull request against `docs/wiki`.
+The pages live in the [`wiki/` folder](https://github.com/decay71/multiACE/tree/main/wiki) of the repository, and every change merged into `main` is published here. To fix a mistake, open a pull request against `main`. Edits made directly in the Wiki tab are overwritten by the next publish.

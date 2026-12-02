@@ -116,11 +116,11 @@ Per-MMU drying values are set under **Per-MMU overrides**.
 
 | UI label | Option | Default | What it does |
 |---|---|---|---|
-| Air-Print Detection | `resistance_pause` | false | pause on lanes that stop flowing |
+| Air-Print Detection | `resistance_pause` | false | pause on sustained back-pressure (the extruder chewing on a lane). The no-flow check only writes to the log. |
 | Quad Replenish | `quad_replenish` | false | on runout, reload from a matching slot |
 | Switch heads first | `quad_first` | true | the inverse of the UI switch: true (switch off) refills from the head's own MMU first, false (switch on) lets stock switch heads first. See [Quad Replenish](Print-Safety-and-Recovery.md#quad-replenish). |
 | Confirm commands | `confirm_commands` | false | web UI asks before load and unload |
-| – | `trsync_timeout` | 0 | multi-MCU homing window in s. Set `0.250` against "Timer too close" and homing error 0003-0528. |
+| – | `trsync_timeout` | 0 | multi-MCU homing window in s. Set `0.250` against homing error 0003-0528. It has nothing to do with "Timer too close". |
 
 ## Debug
 
@@ -147,7 +147,7 @@ These are read from `[ace]` but not listed in the shipped file:
 
 | Option | Default | What it does |
 |---|---|---|
-| `heads` | 3 | heads allowed to swap in the background (the BG boxes) |
+| `heads` | empty | heads allowed to swap in the background (the BG boxes). Empty means no head swaps in the background. The `3` in `ace.cfg` is only the commented example. |
 | `load_enabled` | True | True = Full, False = Unload only, `transport` = Transport |
 | `initial_load` | True | load every second head in the background at print start |
 | `pick_gate` | True | pause when there is no flow on arrival (False = log only) |

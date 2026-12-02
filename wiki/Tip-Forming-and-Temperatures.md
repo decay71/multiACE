@@ -62,7 +62,7 @@ For a slot, multiACE+ looks for a table in this order:
 
 1. `<vendor>_<material>` (for example `sunlu_pla`)
 2. `<material>`
-3. `soft`
+3. `soft` (only for materials the filament database marks as soft)
 4. `default`
 5. the stock pull
 
@@ -74,16 +74,18 @@ You can also limit a table to one driver by adding `@ace_v1`, `@ace_v2` or `@cfs
 pla@cfs: unloadtemp:215, loadtemp:220
 ```
 
-On an ACE 2, feed assist is armed around pushes automatically, and a matching unwind runs with every retract of 3 mm or more.
+Feed assist is armed around pushes automatically on every unit that doesn't freewheel, which means the ACE 2 and units on ace2k, and a matching unwind runs with every retract of 3 mm or more. The CFS Nano freewheels, so it needs none.
 
 ## Starting points
 
-The firmware's stock pull, written as a table:
+The stock pull of firmware 1.5, written as a table:
 
 ```ini
 default: 57@400, 3@1500, -27@2700, -5.5@40, -37.5@1500
 soft:    5@600, -27@2700, -5.5@40, -37.5@1500
 ```
+
+Firmware 1.6 and later use a different stock sequence. With `stock_pull_table` on, multiACE+ reads it at runtime from `CONTROL_RETRACT_ACTION`, so you don't need to copy it. The **Stock** button in the web editor still inserts the 1.5 sequence above.
 
 A Prusa-style ramming sequence. It is a starting point, not a calibrated profile:
 

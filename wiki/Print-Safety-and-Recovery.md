@@ -23,7 +23,7 @@ The sub-option **Switch heads first** changes the order in which the two strateg
 
 ## Air-Print Detection
 
-**Air-Print Detection** watches whether each lane really flows. After every load it compares the measurement with that lane's own baseline, per lane and per head. While printing, it watches the back-pressure. If it sees two suspicious readings in a row, it pauses the print in a resumable state, before the nozzle prints air or the extruder grinds the filament.
+**Air-Print Detection** watches whether each lane really flows. After every load it compares the measurement with that lane's own baseline, per lane and per head. While printing, it watches the back-pressure. Two suspects on the same lane or the same head count, even with healthy readings in between, and five healthy readings in a row clear them. It only pauses, in a resumable state, on back-pressure: a measurement after a load, or sustained chewing while printing. That happens before the nozzle prints air or the extruder grinds the filament. The no-flow check only writes to the log.
 
 Warnings are always written to the log. This switch only decides whether they also pause the print. It is off by default. In `ace.cfg` the switch is called `resistance_pause`.
 
@@ -37,6 +37,6 @@ With **Confirm commands** on, the web UI asks before every load, unload, load al
 
 ## If USB or an MMU drops out
 
-Short serial errors are retried, and the unit reconnects automatically. If an MMU stops answering during a print, the print pauses with a message that tells you to check USB and power, or to power-cycle the unit. When the unit is back, resume.
+Short serial errors are retried, and the unit reconnects automatically. An MMU that stops answering only pauses the print when it is feeding a loaded head. The message tells you to check USB and power, or to power-cycle the unit, and you resume when it is back. Otherwise the unit reconnects in the background.
 
 If the units drop out repeatedly, look at cables, the hub and power before anything else. See [Troubleshooting](Troubleshooting.md#usb-or-serial-errors).
