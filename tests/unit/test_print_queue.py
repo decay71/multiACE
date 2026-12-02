@@ -67,10 +67,14 @@ def q(live, monkeypatch):  # noqa: F811
     main, c, data = live
     state = {"slots": [_slot(0, 0), _slot(0, 1, "PETG", "00ff00"),
                        _slot(1, 0, "PLA", "0000ff")],
-             "started": [], "deleted": [], "print_state": "standby"}
+             "started": [], "deleted": [], "print_state": "standby",
+             "grams": {}}
 
     async def fake_live():
         return list(state["slots"])
+
+    async def fake_grams():
+        return state["grams"]
 
     async def fake_get(path):
         return {"result": {"status": {"print_stats":
@@ -88,6 +92,7 @@ def q(live, monkeypatch):  # noqa: F811
             state["deleted"].append(url)
 
     monkeypatch.setattr(main, "_live_slots_async", fake_live)
+    monkeypatch.setattr(main, "_spool_grams_async", fake_grams)
     monkeypatch.setattr(main, "_mr_get", fake_get)
     monkeypatch.setattr(main, "_mr_post", fake_post)
     monkeypatch.setattr(main.httpx, "AsyncClient", _Client)
@@ -237,6 +242,122 @@ class TestQueueEstimate:
         first = c.get("/api/queue").json()
         again = c.get("/api/queue").json()
         assert first == again and len(again["queue"]) == 1
+
+
+class TestQueueLowFilament:
+    """The grams each target takes are kept with the entry, and launching
+    refuses (409, kind "short") while a bound spool holds less - unless the
+    user confirmed with force. Entries without a need are not checked."""
+
+    NEED = {"slot-0-0": 40.0}
+
+    def _queued(self, c, need=NEED):
+        body = {"filename": "a.gcode", "path": "multiace_queue/x_a.gcode",
+                "mode": "slicer", "used_slots": [[0, 0]]}
+        if need is not None:
+            body["need"] = need
+        assert c.post("/api/queue", json=body).status_code == 200
+        return c.get("/api/queue").json()["queue"][0]
+
+    def test_the_need_is_stored_and_listed(self, q):
+        _, c, _ = q
+        assert self._queued(c)["need"] == {"slot-0-0": 40.0}
+
+    def test_an_older_client_without_it_still_queues(self, q):
+        _, c, _ = q
+        entry = self._queued(c, need=None)
+        assert "need" not in entry and entry["short"] is None
+
+    @pytest.mark.parametrize("bad", [
+        "text", [1], {"slot-0-0": "lots"}, {"slot-0-0": -3}, {"slot-0-0": 0},
+        {"slot-0-0": True}, {"slot-0-0": 1e9}, {"nope": 5}, {"slot-a-b": 5},
+        {"../slot-0-0": 5}, {}])
+    def test_junk_is_dropped_not_stored(self, q, bad):
+        _, c, _ = q
+        assert "need" not in self._queued(c, need=bad)
+
+    def test_the_good_part_of_a_mixed_need_is_kept(self, q):
+        main, _, _ = q
+        assert main._queue_need({"slot-1-2": 12.34, "feeder-0": 5,
+                                 "bogus": 9, "slot-0-0": "x"}
+                                ) == {"slot-1-2": 12.3, "feeder-0": 5.0}
+
+    def test_launch_is_refused_when_a_spool_is_short(self, q):
+        _, c, state = q
+        qid = self._queued(c)["id"]
+        state["grams"] = {"slot-0-0": 25.0}
+        r = c.post(f"/api/queue/{qid}/launch")
+        assert r.status_code == 409
+        d = r.json()["detail"]
+        assert d["kind"] == "short"
+        assert d["short"] == [{"target": "slot-0-0", "need_g": 40.0,
+                               "has_g": 25.0}]
+        assert state["started"] == []
+        assert len(c.get("/api/queue").json()["queue"]) == 1
+
+    def test_force_starts_it_anyway(self, q):
+        _, c, state = q
+        qid = self._queued(c)["id"]
+        state["grams"] = {"slot-0-0": 25.0}
+        r = c.post(f"/api/queue/{qid}/launch", json={"force": True})
+        assert r.status_code == 200
+        assert state["started"] == [("/printer/print/start",
+                                     {"filename": "multiace_queue/x_a.gcode"})]
+        assert c.get("/api/queue").json()["queue"] == []
+
+    def test_enough_filament_starts_without_force(self, q):
+        _, c, state = q
+        qid = self._queued(c)["id"]
+        state["grams"] = {"slot-0-0": 40.0}      # exactly enough
+        assert c.post(f"/api/queue/{qid}/launch").status_code == 200
+
+    def test_an_entry_without_a_need_is_not_checked(self, q):
+        _, c, state = q
+        qid = self._queued(c, need=None)["id"]
+        state["grams"] = {"slot-0-0": 1.0}
+        assert c.post(f"/api/queue/{qid}/launch").status_code == 200
+
+    def test_a_spool_with_no_known_weight_is_not_checked(self, q):
+        _, c, state = q
+        qid = self._queued(c)["id"]
+        state["grams"] = {"slot-1-1": 1.0}       # nothing known for 0-0
+        assert c.post(f"/api/queue/{qid}/launch").status_code == 200
+
+    def test_an_unreadable_printer_blocks_nothing(self, q, monkeypatch):
+        main, c, _ = q
+        qid = self._queued(c)["id"]
+
+        async def unreadable():
+            return None
+        monkeypatch.setattr(main, "_spool_grams_async", unreadable)
+        assert c.get("/api/queue").json()["queue"][0]["short"] is None
+        assert c.post(f"/api/queue/{qid}/launch").status_code == 200
+
+    def test_a_changed_loadout_still_wins_over_the_filament_check(self, q):
+        _, c, state = q
+        qid = self._queued(c)["id"]
+        state["slots"][0] = _slot(0, 0, "PETG", "ff0000")
+        state["grams"] = {"slot-0-0": 25.0}
+        d = c.post(f"/api/queue/{qid}/launch").json()["detail"]
+        assert d.get("kind") != "short" and d["changes"]
+
+    def test_the_list_flags_a_short_spool(self, q):
+        _, c, state = q
+        self._queued(c)
+        state["grams"] = {"slot-0-0": 25.0}
+        entry = c.get("/api/queue").json()["queue"][0]
+        assert entry["short"] == [{"target": "slot-0-0", "need_g": 40.0,
+                                   "has_g": 25.0}]
+        state["grams"] = {"slot-0-0": 900.0}
+        assert c.get("/api/queue").json()["queue"][0]["short"] == []
+
+    def test_spool_grams_come_from_the_bound_spools(self, q):
+        main, _, _ = q
+        state = {"spool_binding": {"0_1": 7, "h2": 8, "bad": 9, "1_2": 10},
+                 "spools": {"7": {"weight_g": "812.5"}, "8": {"weight_g": 40},
+                            "9": {"weight_g": 5}, "10": {"weight_g": None}}}
+        assert main._spool_target_grams(state) == {"slot-0-1": 812.5,
+                                                   "feeder-2": 40.0}
 
 
 class TestQueueOriginal:

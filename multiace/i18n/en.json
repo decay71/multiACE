@@ -1193,7 +1193,13 @@
       "replace": "Replace entry",
       "replace_hint": "Prepare the file with this assignment and replace the queued entry with it.",
       "reassign_failed": "The stored original could not be read.",
-      "reassign_unsupported": "This browser cannot unpack the stored original."
+      "reassign_unsupported": "This browser cannot unpack the stored original.",
+      "short": "A spool holds less filament than this file needs:",
+      "short_slot": "MMU {ace} / Slot {slot}: needs {need} g, the spool has {has} g",
+      "short_feeder": "Feeder head {head}: needs {need} g, the spool has {has} g",
+      "short_title": "Low filament",
+      "short_msg": "At least one spool has less filament left than this file needs. The print may run out before it finishes.",
+      "print_anyway": "Print anyway"
     },
     "history": {
       "title": "Print history",

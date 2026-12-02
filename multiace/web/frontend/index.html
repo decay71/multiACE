@@ -2111,6 +2111,12 @@
             </ul>
             <p v-else-if="it.changes === null" class="muted small">{{ t('ui.printqueue.unknown') }}</p>
             <p v-else class="ok small">{{ t('ui.printqueue.ready') }}</p>
+            <div v-if="it.short && it.short.length" class="queue-warn small">
+              <p>⚠ {{ t('ui.printqueue.short') }}</p>
+              <ul class="queue-changes small">
+                <li v-for="sh in it.short" :key="'sh-' + it.id + '-' + sh.target">{{ queueShortText(sh) }}</li>
+              </ul>
+            </div>
             <p v-if="pq.blocked && pq.blocked.id === it.id && !(it.changes && it.changes.length)"
                class="queue-warn small">{{ pq.blocked.message }}</p>
           </div>

@@ -390,7 +390,13 @@
       "replace": "替换条目",
       "replace_hint": "按此分配准备文件，并用它替换队列中的条目。",
       "reassign_failed": "无法读取已保存的原始文件。",
-      "reassign_unsupported": "此浏览器无法解压已保存的原始文件。"
+      "reassign_unsupported": "此浏览器无法解压已保存的原始文件。",
+      "short": "有耗材盘剩余耗材少于此文件所需:",
+      "short_slot": "MMU {ace} / 槽位 {slot}:需要 {need} g,耗材盘剩余 {has} g",
+      "short_feeder": "进料头 {head}:需要 {need} g,耗材盘剩余 {has} g",
+      "short_title": "耗材不足",
+      "short_msg": "至少有一个耗材盘的剩余耗材少于此文件所需,打印可能在完成前耗尽。",
+      "print_anyway": "仍然打印"
     },
     "history": {
       "title": "打印历史",

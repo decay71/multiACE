@@ -9386,10 +9386,32 @@ createApp({
     // What the preview said about this file, kept with it when it is queued
     // so the Queue tab can show the estimate and swap count without opening
     // the file (the original is not kept, so it cannot be re-estimated).
+    // The grams the chosen plan takes from each spool target, {"slot-A-S": g,
+    // "feeder-N": g}, kept with a queued file so launching it can check the
+    // spools again. Same rows and figures as the preflight's own check
+    // (pfShortT), added up per spool. null when no figure is known.
+    function queueNeed(mode, headPlan) {
+      const r = preflight.report;
+      if (!r) return null;
+      const rows = mode === "head" ? pfRowsHead(headPlan || "loadout")
+        : (r.forca ? pfRowsForca() : pfRowsMulti(mode));
+      const out = {};
+      for (const row of rows) {
+        const g = pfNeedG(row.t);
+        if (g === null || !Number.isFinite(g) || g <= 0) continue;
+        const key = row.kind === "pin" ? `feeder-${row.head}`
+                                       : `slot-${row.ace}-${row.slot}`;
+        out[key] = (out[key] || 0) + g;
+      }
+      for (const k of Object.keys(out)) out[k] = Math.round(out[k] * 10) / 10;
+      return Object.keys(out).length ? out : null;
+    }
     function queueSnapshot(mode, headPlan) {
       try {
         const p = mode === "head" ? (headPlan || "loadout") : mode;
         const out = {};
+        const need = queueNeed(mode, headPlan);
+        if (need) out.need = need;
         const est = pfEst(p);
         if (est && Number(est.total_s) > 0) {
           out.estimate = {total_s: Number(est.total_s),
@@ -10706,15 +10728,49 @@ createApp({
       const fmt = (x) => x ? `${x.material || "?"} #${x.color || "?"}` : t("ui.printqueue.slot_empty");
       return `${queueSlotLabel(ch)}: ${fmt(ch.expected)} → ${fmt(ch.now)}`;
     }
-    async function launchQueued(item) {
+    // One line for a spool that holds less than the queued file needs, from
+    // the server's {target, need_g, has_g}.
+    function queueShortText(sh) {
+      const p = {need: Math.round(Number(sh.need_g)), has: Math.round(Number(sh.has_g))};
+      const slot = /^slot-(\d+)-(\d+)$/.exec(String(sh.target || ""));
+      if (slot) return t("ui.printqueue.short_slot",
+                         {ace: dispIdx(Number(slot[1])), slot: dispIdx(Number(slot[2])), ...p});
+      const feeder = /^feeder-(\d+)$/.exec(String(sh.target || ""));
+      if (feeder) return t("ui.printqueue.short_feeder",
+                           {head: dispIdx(Number(feeder[1])), ...p});
+      return "";
+    }
+    // The server refused a launch because a spool is short: say which, and
+    // start anyway only when the user confirms.
+    function confirmLaunchShort(item, short) {
+      const lines = (short || []).map(queueShortText).filter(Boolean);
+      confirm({
+        title: t("ui.printqueue.short_title"),
+        message: `<p><b>${escapeHtml(item.filename)}</b></p>` +
+                 `<p>${escapeHtml(t("ui.printqueue.short_msg"))}</p>` +
+                 `<ul class="reprint-loadout">${lines.map(l => `<li>${escapeHtml(l)}</li>`).join("")}</ul>`,
+        okLabel: t("ui.printqueue.print_anyway"),
+        onOk: () => { launchQueued(item, true); },
+      });
+    }
+    async function launchQueued(item, force) {
       if (!item || pq.launching) return;
       pq.launching = item.id;
       pq.error = "";
       pq.blocked = null;
       try {
         const r = await fetch(`${API}/queue/${encodeURIComponent(item.id)}/launch`,
-                              {method: "POST"});
+                              force ? {method: "POST",
+                                       headers: {"Content-Type": "application/json"},
+                                       body: JSON.stringify({force: true})}
+                                    : {method: "POST"});
         const j = await r.json().catch(() => ({}));
+        if (r.status === 409 && j.detail && typeof j.detail === "object"
+            && j.detail.kind === "short" && !force) {
+          await loadQueue();
+          confirmLaunchShort(item, j.detail.short);
+          return;
+        }
         if (r.status === 409 && j.detail && typeof j.detail === "object") {
           pq.blocked = {id: item.id, message: j.detail.message,
                                 changes: j.detail.changes || []};
@@ -10797,7 +10853,7 @@ createApp({
       gpreviewSetLayerHi, gpreviewPreset, gpreviewIsolate, gpreviewToggleMax,
       gpreviewTogglePlay,
       thumbUrl, hideBrokenThumb, isFavorite, toggleFavorite, favKey, favoriteCards, loadFavoritesTab,
-      pq, loadQueue, launchQueued, removeQueued, reassignQueued, previewQueued, queueEta, queueSlotLabel, queueColor, queueChangeText,
+      pq, loadQueue, launchQueued, removeQueued, reassignQueued, previewQueued, queueEta, queueSlotLabel, queueColor, queueChangeText, queueShortText,
       subText,
       sourceLabel,
       tab, version, printerName, printerFw, connClass, connText, screenAvailable,
