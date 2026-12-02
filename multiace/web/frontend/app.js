@@ -10706,6 +10706,14 @@ createApp({
       if (e && Number.isFinite(Number(e.swaps))) {
         h.push(`<p>${escapeHtml(t("ui.printqueue.preview_swaps"))}: <b>${Number(e.swaps)}</b></p>`);
       }
+      h.push(queueLoadoutHtml(item));
+      h.push(`<p class="muted small">${escapeHtml(t("ui.printqueue.preview_note"))}</p>`);
+      confirm({title: t("ui.printqueue.preview_title"), message: h.join(""),
+               dismissOnly: true, okLabel: t("ui.common.ok"), onOk: () => {}});
+    }
+    // The spools a queued file needs, each marked loaded or with what it
+    // changed to. Shared by Preview and the Launch dialog.
+    function queueLoadoutHtml(item) {
       const changed = {};
       for (const ch of (item.changes || [])) changed[ch.ace + "-" + ch.slot] = ch;
       const rows = (item.slots || []).map(sl => {
@@ -10717,12 +10725,9 @@ createApp({
                `${escapeHtml(queueSlotLabel(sl))} · ${escapeHtml(sl.material || "?")} ${ch ? "" : state}` +
                `${ch ? "<br>" + state : ""}</li>`;
       });
-      h.push(`<p class="muted small">${escapeHtml(t("ui.printqueue.preview_loadout"))}</p>` +
+      return `<p class="muted small">${escapeHtml(t("ui.printqueue.preview_loadout"))}</p>` +
              (rows.length ? `<ul class="reprint-loadout">${rows.join("")}</ul>`
-                          : `<p class="muted small">${escapeHtml(t("ui.printqueue.preview_no_slots"))}</p>`));
-      h.push(`<p class="muted small">${escapeHtml(t("ui.printqueue.preview_note"))}</p>`);
-      confirm({title: t("ui.printqueue.preview_title"), message: h.join(""),
-               dismissOnly: true, okLabel: t("ui.common.ok"), onOk: () => {}});
+                          : `<p class="muted small">${escapeHtml(t("ui.printqueue.preview_no_slots"))}</p>`);
     }
     function queueChangeText(ch) {
       const fmt = (x) => x ? `${x.material || "?"} #${x.color || "?"}` : t("ui.printqueue.slot_empty");
@@ -10740,20 +10745,59 @@ createApp({
                            {head: dispIdx(Number(feeder[1])), ...p});
       return "";
     }
-    // The server refused a launch because a spool is short: say which, and
-    // start anyway only when the user confirms.
-    function confirmLaunchShort(item, short) {
-      const lines = (short || []).map(queueShortText).filter(Boolean);
-      confirm({
-        title: t("ui.printqueue.short_title"),
-        message: `<p><b>${escapeHtml(item.filename)}</b></p>` +
-                 `<p>${escapeHtml(t("ui.printqueue.short_msg"))}</p>` +
-                 `<ul class="reprint-loadout">${lines.map(l => `<li>${escapeHtml(l)}</li>`).join("")}</ul>`,
-        okLabel: t("ui.printqueue.print_anyway"),
-        onOk: () => { launchQueued(item, true); },
-      });
+    // The body of the launch warning: the file, then what is wrong with it.
+    // A changed loadout lists the spools against what is loaded; a short
+    // spool lists the spools that hold less than the file needs.
+    function queueLaunchHtml(item, changed, short, canReopen) {
+      const h = [];
+      const eta = queueEta(item);
+      h.push(`<p><b>${escapeHtml(item.filename)}</b>` +
+             (eta ? ` <span class="muted small">≈ ${escapeHtml(eta)}</span>` : "") + `</p>`);
+      if (changed) {
+        h.push(queueLoadoutHtml(item));
+        h.push(`<p class="queue-warn small">${escapeHtml(t(canReopen
+          ? "ui.printqueue.launch_changed_reopen"
+          : "ui.printqueue.launch_changed_no_original"))}</p>`);
+      } else {
+        const lines = short.map(queueShortText).filter(Boolean);
+        h.push(`<p>${escapeHtml(t("ui.printqueue.short_msg"))}</p>` +
+               `<ul class="reprint-loadout">${lines.map(l => `<li>${escapeHtml(l)}</li>`).join("")}</ul>`);
+      }
+      return h.join("");
     }
-    async function launchQueued(item, force) {
+    // Launch only asks when there is something to decide: the spools changed
+    // since the file was prepared (it cannot start as prepared, and the
+    // server refuses it as well), or a spool holds less than the file needs.
+    // Otherwise it starts the print at once. Reopening the slicer file kept
+    // with the entry (see reassignQueued) is its own button on the entry and
+    // is offered here as the way out of either warning.
+    function confirmLaunchWarning(item, changed, short) {
+      const canReopen = !!item.has_original;
+      const dlg = {title: t(changed ? "ui.printqueue.launch_title" : "ui.printqueue.short_title"),
+                   message: queueLaunchHtml(item, changed, short, canReopen)};
+      if (changed && !canReopen) {
+        Object.assign(dlg, {dismissOnly: true, okLabel: t("ui.common.ok"), onOk: () => {}});
+      } else if (changed) {
+        Object.assign(dlg, {okLabel: t("ui.printqueue.launch_reopen"),
+                            onOk: () => reassignQueued(item)});
+      } else {
+        Object.assign(dlg, {okLabel: t("ui.printqueue.print_anyway"),
+                            onOk: () => doLaunchQueued(item, true)});
+        if (canReopen) {
+          Object.assign(dlg, {altLabel: t("ui.printqueue.launch_reopen"),
+                              onAlt: () => reassignQueued(item)});
+        }
+      }
+      confirm(dlg);
+    }
+    function launchQueued(item) {
+      if (!item || pq.launching) return;
+      const changed = !!(item.changes && item.changes.length);
+      const short = Array.isArray(item.short) ? item.short : [];
+      if (changed || short.length) confirmLaunchWarning(item, changed, short);
+      else doLaunchQueued(item);
+    }
+    async function doLaunchQueued(item, force) {
       if (!item || pq.launching) return;
       pq.launching = item.id;
       pq.error = "";
@@ -10768,7 +10812,7 @@ createApp({
         if (r.status === 409 && j.detail && typeof j.detail === "object"
             && j.detail.kind === "short" && !force) {
           await loadQueue();
-          confirmLaunchShort(item, j.detail.short);
+          confirmLaunchWarning(item, false, j.detail.short || []);
           return;
         }
         if (r.status === 409 && j.detail && typeof j.detail === "object") {
@@ -10787,22 +10831,28 @@ createApp({
         pq.launching = "";
       }
     }
+    // A slicer export kept on the printer (gzip), unpacked in the browser
+    // into a File the preflight can open again. Throws a readable error.
+    async function fetchStoredOriginal(url, filename) {
+      if (typeof DecompressionStream === "undefined") {
+        throw new Error(t("ui.printqueue.reassign_unsupported"));
+      }
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(t("ui.printqueue.reassign_failed"));
+      const blob = await new Response(
+        r.body.pipeThrough(new DecompressionStream("gzip"))).blob();
+      return new File([blob], filename, {type: "text/plain"});
+    }
     // Reopen the preflight on the slicer export kept with the entry, so the
     // colours can be assigned again (and the 3D preview is there). Queuing
     // the result replaces this entry; closing the dialog changes nothing.
-    // Works while a print runs, like Preview.
+    // Works while a print runs, like Preview, in both themes.
     async function reassignQueued(item) {
-      if (!item || !item.has_original || pq.launching) return;
+      if (!item || !item.has_original || pq.launching || preflight.open) return;
       pq.error = "";
       try {
-        if (typeof DecompressionStream === "undefined") {
-          throw new Error(t("ui.printqueue.reassign_unsupported"));
-        }
-        const r = await fetch(`${API}/queue/${encodeURIComponent(item.id)}/original`);
-        if (!r.ok) throw new Error(t("ui.printqueue.reassign_failed"));
-        const blob = await new Response(
-          r.body.pipeThrough(new DecompressionStream("gzip"))).blob();
-        const file = new File([blob], item.filename, {type: "text/plain"});
+        const file = await fetchStoredOriginal(
+          `${API}/queue/${encodeURIComponent(item.id)}/original`, item.filename);
         preflight.replaces = item.id;
         await _runPreflight(file);
       } catch (e) {

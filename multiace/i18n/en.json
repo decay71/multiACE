@@ -1199,7 +1199,11 @@
       "short_feeder": "Feeder head {head}: needs {need} g, the spool has {has} g",
       "short_title": "Low filament",
       "short_msg": "At least one spool has less filament left than this file needs. The print may run out before it finishes.",
-      "print_anyway": "Print anyway"
+      "print_anyway": "Print anyway",
+      "launch_title": "Launch this file?",
+      "launch_reopen": "Reopen in Preflight",
+      "launch_changed_reopen": "The loadout changed since this file was prepared, so it cannot start as prepared. Reopen it in the Preflight to assign the colours again.",
+      "launch_changed_no_original": "The loadout changed since this file was prepared, so it cannot start as prepared. Restore the spools listed above, or send the file from the slicer again."
     },
     "history": {
       "title": "Print history",

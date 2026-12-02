@@ -390,6 +390,20 @@ uses twelve random hex characters, an underscore and the file name).
 `used_slots` is `core.used_ace_slots_file(path)`. If the second call
 fails, delete the uploaded file again.
 
+### Keep the slicer export
+
+The rewrite cannot be undone, so a queued file can only be opened in the
+preflight again from the export it was made from. Send it, gzip-compressed,
+to the entry that `POST /multiace/api/queue` returned (`entry.id`):
+
+```
+PUT /multiace/api/queue/<entry.id>/original      Content-Type: application/gzip
+```
+
+Take the copy before the rewrite, which replaces the file in place. It is
+optional: a refusal (413 too large, 507 no space, 404 from a multiACE
+without it) leaves a working entry that just cannot be reopened.
+
 ---
 
 ## 10. Printer settings for a send window
