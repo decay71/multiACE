@@ -1,0 +1,72 @@
+name: Wiki
+
+# The wiki pages live in wiki/. A pull request that touches them runs the
+# check. A push to main (a merged pull request) checks them again and
+# publishes them to the GitHub wiki, so the wiki follows what was merged.
+#
+# One-time setup: the wiki repository only exists once a first page has been
+# created in the GitHub UI (Wiki tab -> Create the first page).
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'wiki/**'
+      - 'scripts/*wiki*'
+      - '.github/workflows/wiki.yml'
+  pull_request:
+    paths:
+      - 'wiki/**'
+      - 'scripts/*wiki*'
+      - '.github/workflows/wiki.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wiki-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: scripts/wiki-requirements.txt
+
+      - name: Install MkDocs
+        run: pip install -r scripts/wiki-requirements.txt
+
+      - name: Check links, images and sidebar
+        env:
+          NO_MKDOCS_2_WARNING: '1'
+        run: |
+          python scripts/wiki_conf.py wiki "$RUNNER_TEMP/mkdocs.yml"
+          mkdocs build --strict -f "$RUNNER_TEMP/mkdocs.yml"
+
+  publish:
+    needs: check
+    if: >-
+      github.repository == 'decay71/multiACE' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Publish to the wiki
+        env:
+          WIKI_URL: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.wiki.git
+        run: bash scripts/publish_wiki.sh wiki "$WIKI_URL"
