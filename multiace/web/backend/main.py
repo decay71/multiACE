@@ -7733,6 +7733,26 @@ async def _moonraker_history(limit: int) -> list[dict]:
     return jobs if isinstance(jobs, list) else []
 
 
+def _with_original(rows: list) -> list:
+    """Every History row and favourite carries `original`: the slicer export
+    the job was made from, as {"id": ...}, or null when there is none. Nothing
+    keeps an export on the printer, so it is always null for now; the
+    post-processor will make processed files reversible and the original is
+    rebuilt from the job's own file, served by history_original_get."""
+    for r in rows:
+        if isinstance(r, dict):
+            r.setdefault("original", None)
+    return rows
+
+
+@app.get("/api/history/originals/{orig_id}")
+async def history_original_get(orig_id: str):
+    """The slicer export of a print, gzip-compressed, for the Reprint
+    dialog's "Reopen in Preflight". No original is kept yet, so this answers
+    404 for every id."""
+    raise HTTPException(status_code=404, detail="no original kept")
+
+
 @app.get("/api/history")
 async def history_list(request: Request, limit: int = 50) -> dict:
     """Moonraker's job history joined with multiACE's own records.
@@ -7743,12 +7763,13 @@ async def history_list(request: Request, limit: int = 50) -> dict:
     limit = max(1, min(int(limit or 50), 200))
     if _mock_enabled(request):
         mock = _mock_load("mock_history.json") or {}
-        return {"jobs": (mock.get("jobs") or [])[:limit], "mock": True}
+        return {"jobs": _with_original((mock.get("jobs") or [])[:limit]),
+                "mock": True}
     hist = _require_history()
     records = hist.load_records(MULTIACE_DATA_DIR, limit=limit)
     jobs = hist.join_history(await _moonraker_history(limit), records)
     hist.attach_estimates(jobs, hist.load_estimates(MULTIACE_DATA_DIR))
-    return {"jobs": jobs[:limit]}
+    return {"jobs": _with_original(jobs[:limit])}
 
 
 class _EstimateNote(BaseModel):
@@ -7882,8 +7903,10 @@ async def history_favorites(request: Request) -> dict:
     """The starred prints, newest star first. Kept on the printer, so a star
     set on one device shows on every other."""
     if _mock_enabled(request):
-        return {"favorites": list(_mock_favorites), "mock": True}
-    return {"favorites": _require_history().load_favorites(MULTIACE_DATA_DIR)}
+        return {"favorites": _with_original(list(_mock_favorites)),
+                "mock": True}
+    return {"favorites": _with_original(
+        _require_history().load_favorites(MULTIACE_DATA_DIR))}
 
 
 @app.post("/api/history/favorites")
@@ -7899,10 +7922,11 @@ async def history_favorite_toggle(request: Request,
                                        "filename": req.filename or "",
                                        "start_time": req.start_time,
                                        "ts": time.time()})
-        return {"favorites": list(_mock_favorites), "mock": True}
+        return {"favorites": _with_original(list(_mock_favorites)),
+                "mock": True}
     favs = _require_history().toggle_favorite(
         MULTIACE_DATA_DIR, key, req.on, req.filename, req.start_time)
-    return {"favorites": favs}
+    return {"favorites": _with_original(favs)}
 # ---------------------------------------------------------------------------
 # Print queue
 #

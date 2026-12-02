@@ -404,6 +404,15 @@ Take the copy before the rewrite, which replaces the file in place. It is
 optional: a refusal (413 too large, 507 no space, 404 from a multiACE
 without it) leaves a working entry that just cannot be reopened.
 
+### Reopening a printed job
+
+`GET /multiace/api/history` and `GET /multiace/api/history/favorites` give
+every row an `original` field: `{"id": ...}` when the slicer export of that
+job can be rebuilt, `null` when it cannot. It is always `null` for now. When
+it is set, `GET /multiace/api/history/originals/<id>` returns the export
+gzip-compressed, which the web UI opens in the preflight from the Reprint
+dialog. That route answers 404 until then.
+
 ---
 
 ## 10. Printer settings for a send window

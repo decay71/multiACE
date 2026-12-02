@@ -3742,7 +3742,8 @@ reboot</pre>
       </div>
       <div class="row nt-dlg-foot">
         <button v-if="!confirmDialog.dismissOnly" class="nt-cancel-r" @click="cancelConfirm">{{ t('ui.common.cancel') }}</button>
-        <button v-if="confirmDialog.altLabel" class="nt-alt" @click="altConfirm">{{ confirmDialog.altLabel }}</button>
+        <button v-if="confirmDialog.altLabel" class="nt-alt" :disabled="confirmDialog.altDisabled"
+                :title="confirmDialog.altHint || null" @click="altConfirm">{{ confirmDialog.altLabel }}</button>
         <button @click="okConfirm" class="primary nt-main" :disabled="!!confirmInputError">{{ confirmDialog.okLabel || 'OK' }}</button>
       </div>
     </div>

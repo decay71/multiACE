@@ -223,3 +223,23 @@ class TestEstimateNotes:
         r = mock_client.post("/api/history/estimate",
                              json={"filename": "a.gcode", "total_s": 60})
         assert r.json()["mock"] is True
+
+
+class TestOriginalSeam:
+    """The Reprint dialog's "Reopen in Preflight" reads `original` from the
+    row. No export is kept yet, so every row carries null and the download
+    answers 404."""
+
+    def test_history_rows_carry_a_null_original(self, mock_client):
+        jobs = mock_client.get("/api/history").json()["jobs"]
+        assert jobs and all(j["original"] is None for j in jobs)
+
+    def test_favourites_carry_a_null_original(self, mock_client):
+        mock_client.post("/api/history/favorites",
+                         json={"key": "mr:1", "on": True,
+                               "filename": "a.gcode", "start_time": 1.0})
+        favs = mock_client.get("/api/history/favorites").json()["favorites"]
+        assert favs and all(f["original"] is None for f in favs)
+
+    def test_a_download_answers_404_until_an_original_exists(self, mock_client):
+        assert mock_client.get("/api/history/originals/abc").status_code == 404
