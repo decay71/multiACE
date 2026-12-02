@@ -6236,7 +6236,7 @@ createApp({
     const confirmDialog = reactive({
       show: false, title: "", message: "",
       okLabel: "OK",  _onOk:  null,
-      altLabel: null, _onAlt: null,
+      altLabel: null, _onAlt: null, altDisabled: false, altHint: "",
       dismissOnly: false,
       checkboxLabel: null, checkboxChecked: false,
       // Optional single input. `validate` returns an error string that BLOCKS
@@ -6254,6 +6254,11 @@ createApp({
       confirmDialog._onOk   = opts.onOk || (()=>{});
       confirmDialog.altLabel = opts.altLabel || null;
       confirmDialog._onAlt   = opts.onAlt || null;
+      // An alt action that exists but cannot run now: shown greyed out, with
+      // `altHint` as its tooltip (the caller also says why in the message,
+      // as a tooltip does not exist on touch).
+      confirmDialog.altDisabled = !!opts.altDisabled;
+      confirmDialog.altHint = opts.altHint || "";
       // The built-in Cancel closes the dialog; a caller that also has to tear
       // something down behind it (an open preflight modal) hooks it here
       // instead of passing a SECOND button that also says "Cancel".
@@ -6277,6 +6282,7 @@ createApp({
       if (cb) cb({checked, value});
     }
     function altConfirm() {
+      if (confirmDialog.altDisabled) return;
       const cb = confirmDialog._onAlt;
       confirmDialog.show = false;
       if (cb) cb();
@@ -10499,18 +10505,53 @@ createApp({
       });
       return `<ul class="reprint-loadout">${items.join("")}</ul>`;
     }
+    // The slicer export kept for the print (see job_history originals), or
+    // "" when there is none: the row was printed before exports were kept,
+    // outside the preflight, or the export has since been dropped.
+    function historyOriginalId(row) {
+      return (row && row.original && row.original.id) || "";
+    }
+    // The name a job was sent under, without the queue's staging folder and
+    // its twelve-hex prefix.
+    function plainJobName(filename) {
+      return String(filename || "").split("/").pop().replace(/^[0-9a-f]{12}_/, "");
+    }
     function reprintJob(row) {
       if (!row || !row.filename || history.reprinting) return;
+      const hasOriginal = !!historyOriginalId(row);
       confirm({
         title: t("ui.history.reprint_title"),
         message: `<p><b>${escapeHtml(row.filename)}</b></p>` +
                  `<p>${escapeHtml(t("ui.history.reprint_msg"))}</p>` +
                  reprintLoadoutHtml(row) +
                  `<p class="muted small">${escapeHtml(t("ui.history.reprint_note"))}</p>` +
+                 `<p class="muted small">${escapeHtml(t(hasOriginal
+                   ? "ui.history.reopen_note" : "ui.history.reopen_none"))}</p>` +
                  `<p>${escapeHtml(t("ui.history.reprint_confirm_q"))}</p>`,
         okLabel: t("ui.history.reprint_ok"),
         onOk: () => doReprint(row),
+        altLabel: t("ui.history.reopen"),
+        altDisabled: !hasOriginal,
+        altHint: hasOriginal ? "" : t("ui.history.reopen_none"),
+        onAlt: () => reopenHistoryJob(row),
       });
+    }
+    // Reprint as it is, or reopen the slicer export the job was made from in
+    // the preflight, to assign the colours again against what is loaded now.
+    // Printing from there is a new print: the old one stays in the History.
+    async function reopenHistoryJob(row) {
+      const id = historyOriginalId(row);
+      if (!id || preflight.open) return;
+      history.error = "";
+      try {
+        const file = await fetchStoredOriginal(
+          `${API}/history/originals/${encodeURIComponent(id)}`,
+          plainJobName(row.filename));
+        preflight.replaces = "";
+        await _runPreflight(file);
+      } catch (e) {
+        history.error = e.message || String(e);
+      }
     }
     // Column header "i" button: a banner next to the header. Click toggles
     // it (hover tooltips do not exist on touch); a click elsewhere, Escape or
@@ -10627,7 +10668,7 @@ createApp({
         return row ? {key: f.key, gone: false, row}
                    : {key: f.key, gone: true,
                       row: {filename: f.filename, start_time: f.start_time,
-                            multiace: null}};
+                            multiace: null, original: f.original || null}};
       });
     });
     watch(tab, (v) => {
