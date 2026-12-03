@@ -1692,7 +1692,8 @@ async def _run_preflight_pipeline(job_id: str, token: str, mode: str,
                                   queue_replaces: str | None = None,
                                   deliver: str = "print",
                                   head_scope: str = "all",
-                                  eject: list | None = None) -> None:
+                                  eject: list | None = None,
+                                  queue_need: dict | None = None) -> None:
     state = _PREFLIGHT_JOBS[job_id]
     pp = _load_post_processor()
     src = _PREFLIGHT_DIR / (token + ".gcode")
@@ -1829,7 +1830,8 @@ async def _run_preflight_pipeline(job_id: str, token: str, mode: str,
             try:
                 await _queue_enqueue(safe_name, f"{_QUEUE_DIR}/{upload_name}",
                                      mode, used_slots, queue_snapshot,
-                                     replaces=queue_replaces, original_src=src)
+                                     replaces=queue_replaces, original_src=src,
+                                     **({"need": queue_need} if queue_need else {}))
             except HTTPException as e:
                 raise RuntimeError(str(e.detail))
 
@@ -1890,6 +1892,9 @@ class _PreflightPrint(BaseModel):
     # _queue_snapshot). Ignored unless queue is set.
     estimate: Any = None
     swaps: Any = None
+    # Queue only: grams the file takes from each target, {"slot-A-S": g,
+    # "feeder-N": g} (see _queue_need).
+    need: Any = None
     # Stage the rewritten file in the print queue instead of starting it.
     queue: bool = False
     # Queue only: id of the entry this one replaces (Reassign). The old
@@ -1941,7 +1946,8 @@ async def preflight_print(req: _PreflightPrint) -> dict:
         req.head_copies, req.queue,
         _queue_snapshot(req.estimate, req.swaps) if req.queue else None,
         req.replaces if req.queue else None, req.deliver,
-        preflight_core.plan_scope(req.head_scope), req.eject))
+        preflight_core.plan_scope(req.head_scope), req.eject,
+        _queue_need(req.need) if req.queue else None))
     return {"job_id": job_id, "filename": safe_name, "mode": req.mode,
             "deliver": req.deliver}
 
@@ -3615,18 +3621,11 @@ def _send_option_commands(now: dict, want: dict) -> list[str]:
     return cmds
 
 
-@app.get("/api/orca/spools")
-async def orca_spools() -> dict:
-    """Per target of the send window, keyed like the preflight targets
-    ("slot-A-S", "feeder-N"): remaining weight and fill level of the bound
-    spool (weight_g, pct) and the filament's sub-type (sub). A key is left
-    out where it is not known; a target with neither is left out."""
-    try:
-        state = _parse_state(await _query_state_gated())
-    except Exception as e:
-        raise HTTPException(503, f"printer state unavailable: {e}")
+def _spool_target_grams(state: dict) -> dict[str, float]:
+    """{target id ("slot-A-S" / "feeder-N"): remaining grams} of the bound
+    spools whose weight is known, from a parsed printer state."""
     spools = state.get("spools") or {}
-    out: dict = {}
+    out: dict[str, float] = {}
     for key, sid in (state.get("spool_binding") or {}).items():
         sp = spools.get(str(sid)) or spools.get(sid)
         if not isinstance(sp, dict) or sp.get("weight_g") is None:
@@ -3643,10 +3642,25 @@ async def orca_spools() -> dict:
             if len(parts) != 2 or not all(p.isdigit() for p in parts):
                 continue
             tid = "slot-%s-%s" % (parts[0], parts[1])
+        out[tid] = grams
+    return out
+
+
+@app.get("/api/orca/spools")
+async def orca_spools() -> dict:
+    """Per target of the send window, keyed like the preflight targets
+    ("slot-A-S", "feeder-N"): remaining weight and fill level of the bound
+    spool (weight_g, pct) and the filament's sub-type (sub). A key is left
+    out where it is not known; a target with neither is left out."""
+    try:
+        state = _parse_state(await _query_state_gated())
+    except Exception as e:
+        raise HTTPException(503, f"printer state unavailable: {e}")
+    out: dict = {}
+    for tid, grams in _spool_target_grams(state).items():
         # fill level as on the dashboard: a 1 kg spool is full
-        row = {"weight_g": round(grams, 1),
-               "pct": max(4, min(100, int(round(grams / 10.0))))}
-        out[tid] = row
+        out[tid] = {"weight_g": round(grams, 1),
+                    "pct": max(4, min(100, int(round(grams / 10.0))))}
     # sub-type of what sits in each target ("Support", "Silk", "Matte")
 
     def _sub(value):
@@ -7913,6 +7927,8 @@ class _QueueAdd(BaseModel):
     # can show them without the file being opened (see _queue_snapshot).
     estimate: Any = None
     swaps: Any = None
+    # Grams the file takes from each target, see _queue_need.
+    need: Any = None
     # Id of the entry this one replaces (Reassign), see _queue_replace.
     replaces: str | None = None
 
@@ -7991,6 +8007,55 @@ def _queue_snapshot(estimate, swaps) -> dict | None:
     return out or None
 
 
+_QUEUE_NEED_KEY = re.compile(r"slot-\d+-\d+|feeder-\d+")
+
+
+def _queue_need(need) -> dict | None:
+    """The grams a queued file takes from each spool target, keyed like the
+    preflight targets ("slot-A-S", "feeder-N"). Sanitised, since it comes
+    from the browser or a slicer plugin; None when there is nothing usable
+    (an older client). Entries without it are not checked at launch."""
+    if not isinstance(need, dict):
+        return None
+    out: dict = {}
+    for k, v in need.items():
+        if len(out) >= 64:
+            break
+        if (isinstance(k, str) and _QUEUE_NEED_KEY.fullmatch(k)
+                and isinstance(v, (int, float)) and not isinstance(v, bool)
+                and 0 < v < 100_000):
+            out[k] = round(float(v), 1)
+    return out or None
+
+
+def _queue_short(need, grams) -> list[dict]:
+    """The targets whose bound spool holds less than the file needs.
+    `grams` is {target: remaining grams} (_spool_target_grams); a target
+    without a known weight is not checked, like the preflight's own check."""
+    out: list[dict] = []
+    if not isinstance(need, dict) or not grams:
+        return out
+    for tid, n in need.items():
+        has = grams.get(tid)
+        try:
+            n = float(n)
+        except (TypeError, ValueError):
+            continue
+        if has is not None and n > has:
+            out.append({"target": tid, "need_g": round(n, 1),
+                        "has_g": round(has, 1)})
+    return out
+
+
+async def _spool_grams_async() -> dict | None:
+    """{target: remaining grams} of the bound spools now, or None when the
+    printer cannot be read (the caller then does not block anything)."""
+    try:
+        return _spool_target_grams(_parse_state(await _query_state_gated()))
+    except Exception:
+        return None
+
+
 def _queue_path_ok(path: str) -> bool:
     return (path.startswith(_QUEUE_DIR + "/") and ".." not in path
             and "\\" not in path and len(path) > len(_QUEUE_DIR) + 1)
@@ -7998,7 +8063,8 @@ def _queue_path_ok(path: str) -> bool:
 
 def _queue_entry(filename: str, path: str, mode: str,
                  used_slots: list[list[int]] | None, live: list[dict],
-                 snapshot: dict | None = None) -> dict:
+                 snapshot: dict | None = None,
+                 need: dict | None = None) -> dict:
     """A queue record with the identity of the slots the file uses."""
     if used_slots is None:
         used = list(live)
@@ -8011,6 +8077,8 @@ def _queue_entry(filename: str, path: str, mode: str,
                        for s in used]}
     if snapshot:
         entry["estimate"] = snapshot
+    if need:
+        entry["need"] = need
     return entry
 
 
@@ -8018,9 +8086,10 @@ async def _queue_enqueue(filename: str, path: str, mode: str,
                          used_slots: list[list[int]] | None,
                          snapshot: dict | None = None,
                          replaces: str | None = None,
-                         original_src=None) -> dict:
+                         original_src=None,
+                         need: dict | None = None) -> dict:
     entry = _queue_entry(filename, path, mode, used_slots,
-                         await _live_slots_async(), snapshot)
+                         await _live_slots_async(), snapshot, need)
     if not _require_history().add_queue_entry(MULTIACE_DATA_DIR, entry):
         await _queue_delete_file(path)
         raise HTTPException(status_code=409,
@@ -8065,13 +8134,20 @@ async def _queue_with_changes(entries: list[dict]) -> list[dict]:
     except Exception:
         live = None
 
+    # Only read the spools when some entry carries a need; None (printer
+    # unreadable) leaves "short" null so nothing is flagged on a guess.
+    grams = (await _spool_grams_async()
+             if any(e.get("need") for e in entries) else None)
+
     def has_original(e) -> bool:
         p = _queue_orig_path(str(e.get("id") or ""))
         return bool(p) and os.path.isfile(p)
 
     return [{**e, "has_original": has_original(e),
              "changes": (None if live is None
-                         else hist.loadout_changes(e.get("slots"), live))}
+                         else hist.loadout_changes(e.get("slots"), live)),
+             "short": (_queue_short(e.get("need"), grams)
+                       if e.get("need") and grams is not None else None)}
             for e in entries]
 
 
@@ -8115,7 +8191,8 @@ async def queue_add(request: Request, req: _QueueAdd) -> dict:
     if _mock_enabled(request):
         entry = _queue_entry(req.filename, req.path, req.mode, req.used_slots,
                              await _live_slots_async(),
-                             _queue_snapshot(req.estimate, req.swaps))
+                             _queue_snapshot(req.estimate, req.swaps),
+                             _queue_need(req.need))
         _mock_queue.append(entry)
         if req.replaces:
             _mock_queue[:] = [e for e in _mock_queue
@@ -8124,7 +8201,8 @@ async def queue_add(request: Request, req: _QueueAdd) -> dict:
     entry = await _queue_enqueue(req.filename, req.path, req.mode,
                                  req.used_slots,
                                  _queue_snapshot(req.estimate, req.swaps),
-                                 replaces=req.replaces)
+                                 replaces=req.replaces,
+                                 **({"need": need} if (need := _queue_need(req.need)) else {}))
     return {"ok": True, "entry": entry}
 
 
@@ -8192,12 +8270,21 @@ async def queue_original_get(queue_id: str):
     return FileResponse(p, media_type="application/gzip")
 
 
+class _QueueLaunch(BaseModel):
+    # Start although a spool holds less than the file needs (the user
+    # confirmed the low-filament warning).
+    force: bool = False
+
+
 @app.post("/api/queue/{queue_id}/launch")
-async def queue_launch(request: Request, queue_id: str) -> dict:
+async def queue_launch(request: Request, queue_id: str,
+                       req: _QueueLaunch | None = None) -> dict:
     """Start one staged file, after checking again that the spools in the
     slots it uses are still the ones it was prepared for. A mismatch is a
     409 listing the slots; the entry stays so the user can fix the slot or
-    prepare the file again."""
+    prepare the file again. A spool with less filament left than the file
+    needs is a 409 with kind "short" and the list, unless force is set;
+    entries queued without a need are not checked."""
     hist = _require_history()
     mock = _mock_enabled(request)
     entries = list(_mock_queue) if mock else hist.load_queue(MULTIACE_DATA_DIR)
@@ -8210,6 +8297,13 @@ async def queue_launch(request: Request, queue_id: str) -> dict:
         raise HTTPException(status_code=409, detail={
             "message": "loadout changed since this file was prepared",
             "changes": changes})
+    if entry.get("need") and not (req and req.force):
+        short = _queue_short(entry["need"], await _spool_grams_async())
+        if short:
+            raise HTTPException(status_code=409, detail={
+                "kind": "short",
+                "message": "a spool holds less filament than this file needs",
+                "short": short, "changes": []})
     if mock:
         _mock_queue[:] = [e for e in _mock_queue if e["id"] != queue_id]
         return {"ok": True, "filename": entry["filename"], "mock": True}

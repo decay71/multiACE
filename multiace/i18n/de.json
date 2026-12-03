@@ -1194,7 +1194,13 @@
       "replace": "Eintrag ersetzen",
       "replace_hint": "Die Datei mit dieser Zuordnung vorbereiten und den eingereihten Eintrag damit ersetzen.",
       "reassign_failed": "Das gespeicherte Original konnte nicht gelesen werden.",
-      "reassign_unsupported": "Dieser Browser kann das gespeicherte Original nicht entpacken."
+      "reassign_unsupported": "Dieser Browser kann das gespeicherte Original nicht entpacken.",
+      "short": "Eine Spule hat weniger Filament, als diese Datei braucht:",
+      "short_slot": "MMU {ace} / Slot {slot}: braucht {need} g, die Spule hat {has} g",
+      "short_feeder": "Feeder-Kopf {head}: braucht {need} g, die Spule hat {has} g",
+      "short_title": "Wenig Filament",
+      "short_msg": "Mindestens eine Spule hat weniger Filament übrig, als diese Datei braucht. Der Druck kann ausgehen, bevor er fertig ist.",
+      "print_anyway": "Trotzdem drucken"
     },
     "history": {
       "title": "Druckverlauf",
