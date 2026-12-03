@@ -24784,9 +24784,11 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             # reads this to adopt unknown codes from Spoolman (card_uids).
             'head_tag_seen': {str(h): str(v) for h, v in
                               getattr(self, '_head_tag_seen', {}).items()},
-            # Physical chip UIDs only; head_tag_seen may contain an M1 SKU.
-            'head_tag_uid': {str(h): str(v) for h, v in
-                             getattr(self, '_head_tag_uid', {}).items()},
+            # Publish physical chip UIDs only while a feeder tag is present;
+            # head_tag_seen may contain an M1 SKU fallback.
+            **({'head_tag_uid': {str(h): str(v) for h, v in
+                                 getattr(self, '_head_tag_uid', {}).items()}}
+               if getattr(self, '_head_tag_uid', {}) else {}),
             'head_ace': {str(h): int(self.head_ace.get(h, h))
                          for h in range(4)},
             'swap_in_progress': self._swap_in_progress,
