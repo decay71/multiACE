@@ -396,7 +396,11 @@
       "short_feeder": "进料头 {head}:需要 {need} g,耗材盘剩余 {has} g",
       "short_title": "耗材不足",
       "short_msg": "至少有一个耗材盘的剩余耗材少于此文件所需,打印可能在完成前耗尽。",
-      "print_anyway": "仍然打印"
+      "print_anyway": "仍然打印",
+      "launch_title": "启动此文件？",
+      "launch_reopen": "在预检中重新打开",
+      "launch_changed_reopen": "自准备此文件以来耗材配置已改变，因此无法按已准备的方式启动。请在预检中重新打开以重新分配颜色。",
+      "launch_changed_no_original": "自准备此文件以来耗材配置已改变，因此无法按已准备的方式启动。请恢复上面列出的料盘，或从切片软件重新发送文件。"
     },
     "history": {
       "title": "打印历史",

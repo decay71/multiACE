@@ -2122,14 +2122,14 @@
           </div>
           <div class="queue-actions">
             <button class="primary"
-                    :disabled="isPrinting || pq.launching !== '' || (it.changes && it.changes.length > 0)"
+                    :disabled="isPrinting || pq.launching !== ''"
                     :title="isPrinting ? t('ui.printqueue.busy') : ''"
                     @click="launchQueued(it)">
               {{ pq.launching === it.id ? t('ui.preflight.sending') : t('ui.printqueue.launch') }}
             </button>
             <button :title="t('ui.printqueue.preview_hint')" @click="previewQueued(it)">
               {{ t('ui.printqueue.preview') }}</button>
-            <button v-if="it.has_original && uiTheme === 'new'" :disabled="pq.launching !== '' || preflight.open"
+            <button v-if="it.has_original" :disabled="pq.launching !== '' || preflight.open"
                     :title="t('ui.printqueue.reassign_hint')" @click="reassignQueued(it)">
               {{ t('ui.printqueue.reassign') }}</button>
             <button :disabled="pq.launching !== ''" @click="removeQueued(it)">
@@ -4024,11 +4024,12 @@ reboot</pre>
             <button class="primary"
                     :disabled="preflight.sending !== '' || !forcaFeasible()"
                     @click="preflight.report.head_mode
-                              ? startPreflightPrint('head', 'loadout')
-                              : startPreflightPrint('slicer')">
+                              ? startPreflightPrint('head', 'loadout', !!preflight.replaces)
+                              : startPreflightPrint('slicer', undefined, !!preflight.replaces)">
               {{ preflight.sending !== ''
                    ? t('ui.preflight.sending')
-                   : t('ui.preflight.go_slicer') }}
+                   : preflight.replaces ? t('ui.printqueue.replace')
+                                        : t('ui.preflight.go_slicer') }}
             </button>
             <span v-if="!forcaFeasible()" class="muted small">
               {{ t('ui.preflight.forca_blocked') }}
@@ -4237,10 +4238,11 @@ reboot</pre>
               </button>
               <button class="primary nt-pf-go"
                       :disabled="preflight.sending !== ''"
-                      @click="startPreflightPrint(mode)">
+                      @click="startPreflightPrint(mode, undefined, !!preflight.replaces)">
                 {{ preflight.sending === mode
                      ? t('ui.preflight.sending')
-                     : t('ui.preflight.go_' + mode) }}
+                     : preflight.replaces ? t('ui.printqueue.replace')
+                                          : t('ui.preflight.go_' + mode) }}
               </button>
             </div>
           </div>
@@ -4546,10 +4548,11 @@ reboot</pre>
                 <button class="primary nt-pf-go"
                         :disabled="preflight.sending !== ''
                                    || !headPlanFeasible(hp)"
-                        @click="startPreflightPrint('head', hp)">
+                        @click="startPreflightPrint('head', hp, !!preflight.replaces)">
                   {{ preflight.sending === hp
                        ? t('ui.preflight.sending')
-                       : t('ui.preflight.head_go_' + hp) }}
+                       : preflight.replaces ? t('ui.printqueue.replace')
+                                            : t('ui.preflight.head_go_' + hp) }}
                 </button>
               </div>
             </div>

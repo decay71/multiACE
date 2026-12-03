@@ -1200,7 +1200,11 @@
       "short_feeder": "Feeder-Kopf {head}: braucht {need} g, die Spule hat {has} g",
       "short_title": "Wenig Filament",
       "short_msg": "Mindestens eine Spule hat weniger Filament übrig, als diese Datei braucht. Der Druck kann ausgehen, bevor er fertig ist.",
-      "print_anyway": "Trotzdem drucken"
+      "print_anyway": "Trotzdem drucken",
+      "launch_title": "Diese Datei starten?",
+      "launch_reopen": "Im Preflight öffnen",
+      "launch_changed_reopen": "Die Bestückung hat sich seit der Vorbereitung geändert, daher kann die Datei nicht wie vorbereitet starten. Öffne sie im Preflight, um die Farben neu zuzuordnen.",
+      "launch_changed_no_original": "Die Bestückung hat sich seit der Vorbereitung geändert, daher kann die Datei nicht wie vorbereitet starten. Stelle die oben genannten Spulen wieder her oder sende die Datei erneut aus dem Slicer."
     },
     "history": {
       "title": "Druckverlauf",
