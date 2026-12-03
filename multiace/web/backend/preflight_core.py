@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections import deque
 
@@ -2753,6 +2754,79 @@ def eject_wants_all(raw) -> bool:
                for x in (raw or []))
 
 
+# The post-processor whose restore journal the stream copies below write
+# through (set by rewrite_pipeline / restore_journal). The journal itself is
+# per thread inside the post-processor, so this is only the module handle.
+_PP_FOR_JOURNAL = None
+
+
+def _jio(src, out):
+    """(src, out) wrapped by the post-processor's restore journal when one
+    runs in this thread, else unchanged."""
+    fn = getattr(_PP_FOR_JOURNAL, "_journal_io", None)
+    return fn(src, out) if fn is not None else (src, out)
+
+
+def restore_journal(pp):
+    """A restore journal for one preflight run, or None on a post-processor
+    without one (the file is then written without restore marks)."""
+    global _PP_FOR_JOURNAL
+    cls = getattr(pp, "RestoreJournal", None)
+    if cls is None:
+        return None
+    _PP_FOR_JOURNAL = pp
+    return cls()
+
+
+def run_journaled(journal, fn, *args, **kwargs):
+    """fn(*args, **kwargs) with the journal active (plain call without)."""
+    if journal is None:
+        return fn(*args, **kwargs)
+    return journal.run(fn, *args, **kwargs)
+
+
+def finish_restore(journal, src_path, cur, nxt) -> str:
+    """Write the finished file with its restore marks into nxt and return
+    nxt; on any failure return cur unchanged (the print is not affected,
+    the file just cannot be restored)."""
+    if journal is None:
+        return str(cur)
+    try:
+        if journal.finish(str(src_path), str(cur), str(nxt)):
+            return str(nxt)
+    except Exception:
+        pass
+    return str(cur)
+
+
+def restore_if_processed(pp, path: str, out_path: str = None) -> str:
+    """An uploaded file that multiACE already processed is turned back into
+    the slicer export when it carries restore information: in place, or into
+    out_path when given (a read-only source in the browser). Returns "none"
+    (not processed), "restored", or "failed: <reason>" (the caller's
+    processed-file refusal then applies as before)."""
+    dp = getattr(pp, "detect_processed", None)
+    if dp is None:
+        return "none"
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            proc, _fmt = dp(f.read(512 * 1024))
+    except OSError:
+        return "none"
+    if not proc:
+        return "none"
+    fn = getattr(pp, "restore_original_to_file", None)
+    if fn is None:
+        return "failed: post-processor cannot restore"
+    tmp = out_path or (path + ".restored")
+    ok, why = fn(path, tmp)
+    if not ok:
+        return "failed: %s" % why
+    if out_path is None:
+        os.replace(tmp, path)
+    return "restored"
+
+
 def append_eject(in_path: str, out_path: str, slots,
                  unload: bool = False, eject_all: bool = False) -> None:
     """Stream-copy in_path to out_path with the after-print block after the
@@ -2772,6 +2846,7 @@ def append_eject(in_path: str, out_path: str, slots,
     last = "\n"
     with open(in_path, "r", encoding="utf-8", errors="replace") as src, \
             open(out_path, "w", encoding="utf-8", errors="replace") as out:
+        src, out = _jio(src, out)
         for line in src:
             if not done and _EXEC_END_RE.match(line):
                 out.writelines(block)
@@ -2800,21 +2875,22 @@ def prepend_print_prefs(in_path: str, out_path: str,
     if flow_cal:
         with open(in_path, "r", encoding="utf-8", errors="replace") as src:
             ins_idx, block = flow_cal_block(src)
-    with open(out_path, "w", encoding="utf-8", errors="replace") as out:
+    with open(out_path, "w", encoding="utf-8", errors="replace") as out, \
+            open(in_path, "r", encoding="utf-8", errors="replace") as src:
+        src, out = _jio(src, out)
         out.write("; multiACE preflight: print preferences\n")
         out.write(PRINT_PREFS_MARK
                   + print_prefs_args(bed_mesh, camera, flow_cal) + "\n")
-        with open(in_path, "r", encoding="utf-8", errors="replace") as src:
-            i = -1
-            for i, line in enumerate(src):
-                if ins_idx is not None and i == ins_idx:
-                    out.writelines(block)
-                if line.lstrip().upper().startswith("SET_PRINT_PREFERENCES"):
-                    out.write("; multiACE disabled: " + line.lstrip())
-                    continue
-                if ins_idx is not None and FLOW_CAL_LINE_RE.match(line):
-                    out.write("; multiACE moved: " + line.lstrip())
-                    continue
-                out.write(line)
-            if ins_idx is not None and ins_idx >= i + 1:
+        i = -1
+        for i, line in enumerate(src):
+            if ins_idx is not None and i == ins_idx:
                 out.writelines(block)
+            if line.lstrip().upper().startswith("SET_PRINT_PREFERENCES"):
+                out.write("; multiACE disabled: " + line.lstrip())
+                continue
+            if ins_idx is not None and FLOW_CAL_LINE_RE.match(line):
+                out.write("; multiACE moved: " + line.lstrip())
+                continue
+            out.write(line)
+        if ins_idx is not None and ins_idx >= i + 1:
+            out.writelines(block)

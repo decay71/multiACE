@@ -28,9 +28,9 @@ import struct
 import sys
 import zlib
 
-FLASHER_VERSION = "0.14.0"
+FLASHER_VERSION = "0.17.1"
 FLASHER_SHA256 = (
-    "290a47cc677b9000eaf6d7edc5bcefb8947a0659ca71b5367865560dfc91547b")
+    "9b194003afd1fb97a61719f13f4a545c93c8bcd03e5f6fabd80592cb05c1e466")
 PYZ = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                    "vendor", "ace2k_flash.pyz")
 
@@ -50,6 +50,11 @@ KNOWN_ACE2K = {
     "0.17.0": {"md5": "19211bab28eb116b079278d8efaecfd9",
                "sha256": "c205e953b5f0ec4fbb0a4055a78367d8933ccc4abf8fb20a19"
                          "77f124ccd3b589",
+               "tested": ""},
+    # Same firmware as 0.17.0; the release changed only the flasher.
+    "0.17.1": {"md5": "7a92cc472230b63239d85a3e5cb4c8a3",
+               "sha256": "46eebb0b37257e5a1c1828889da95c86697925537aee9762bb"
+                         "741667160a9ba6",
                "tested": ""},
 }
 

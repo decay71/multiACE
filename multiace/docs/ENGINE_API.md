@@ -173,6 +173,7 @@ section 3).
   "mode": "multi",                  // normal|multi|head
   "head_ace":    { "0": 0, "1": 1, "2": 2, "3": 3 },   // head mode: head -> ACE wiring
   "head_feeder": { "0": false, ... },                  // head mode: side-feeder heads
+  "head_loading": { "0": false, ... },                 // a load runs for the head
   "settings_volatile": [],          // settings whose RAM value deviates from the config line
   "swap_in_progress": false,
   "aces": [
@@ -215,6 +216,9 @@ Key fields for orchestration:
 - **`api_version`** - engine contract version; gate capability on this (section 6).
 - **`head_source[h]`** - which ACE/slot currently feeds head `h` (null = unloaded).
 - **`head_manual[h]`** - head is in manual bypass (skip it in plans).
+- **`head_loading[h]`** - a load runs for head `h` (inline `ACE_LOAD_HEAD`, also
+  inside a swap, or the load half of a background swap). `head_source[h]` is
+  written at load start, so show "loading" while this is true, "loaded" after.
 - **`swap_in_progress`** - a swap is running; don't issue conflicting commands.
 - **`swap_phase`** - finer swap state (`idle|unload|load|flush|done`); a host can
   pre-stage on `flush` or wait for `idle` before the next action.

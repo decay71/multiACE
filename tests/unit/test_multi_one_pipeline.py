@@ -88,7 +88,9 @@ def _run(monkeypatch, tmp_path, plan, classic):
             time.sleep(0.05)
         assert st["done"] and not st.get("error"), st
         out = c.get("/api/preflight/result", params={"job_id": job}).text
-    return shown, out.splitlines()
+    # compare what prints: the restore marks (comments) differ by pipeline
+    return shown, [ln.split(" ;MA", 1)[0] for ln in out.splitlines()
+                   if not ln.startswith(("; multiACE original:", " ;MA~"))]
 
 
 def _body(lines):

@@ -5364,11 +5364,16 @@ createApp({
       if (step.type === "bgprimespeed") return "mm/min";
       return "°C";
     }
-    // The firmware's stock pull (CONTROL_RETRACT_ACTION), as a starting point
-    // to tune from - matches the reference in the [ace_tipform] cfg comment.
+    // The firmware's stock pull as a starting point to tune from: the
+    // installed firmware's CONTROL_RETRACT_ACTION as Klipper read it at
+    // start (state.tipform.stock_pull), else the firmware 1.5 sequence.
     const TIPFORM_STOCK = "57@400, 3@1500, -27@2700, -5.5@40, -37.5@1500";
+    const TIPFORM_STOCK_SOFT = "5@600, -27@2700, -5.5@40, -37.5@1500";
     function tipformInsertStock(row) {
-      row.table = TIPFORM_STOCK;
+      const sp = (state.tipform && state.tipform.stock_pull) || {};
+      const soft = (row.material || "").trim().toLowerCase() === "soft";
+      row.table = soft ? (sp.soft || TIPFORM_STOCK_SOFT)
+                       : (sp.normal || TIPFORM_STOCK);
       if (row._builderOpen) row._steps = tipformParseSteps(row.table);
     }
     function _tipformNewRow(material, vendor, table, device) {

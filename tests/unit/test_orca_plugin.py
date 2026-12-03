@@ -1,4 +1,4 @@
-"""The OrcaSlicer plugin (multiace/web/backend/orca_plugin/multiace_orca.py) against the real
+"""The OrcaSlicer plugin (orca_hub/plugin/multiace_orca.py) against the real
 web backend: only the transport and the Orca window are stand-ins."""
 import importlib.util
 import json
@@ -15,7 +15,7 @@ from .test_mock_mode import FIXTURES
 from .test_preflight_deliver_return import pf, _wait  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / "multiace" / "web" / "backend" / "orca_plugin" / "multiace_orca.py"
+SRC = ROOT / "orca_hub" / "plugin" / "multiace_orca.py"
 SAMPLE = FIXTURES / "sample_4color.gcode"
 
 HEADER = ("; filament_colour = #FFFFFF;#000000;#FF0000;#0000FF\n"
@@ -207,10 +207,17 @@ class TestView:
 
 
 class TestSendStep:
-    def test_file_export_and_processed_files_are_left_alone(self, job):
+    def test_file_export_and_processed_files_are_left_alone(self, pf, job):
         assert plugin.send_step(Ctx(job, host="File"))[0] == "skip"
+        # processed, but without restore marks: sent as it is, like before
+        _, c, _ = pf
         job.write_text("; multiACE processed: format=13\n" + HEADER)
-        assert plugin.send_step(Ctx(job))[0] == "skip"
+        before = job.read_bytes()
+        kind, text = plugin.send_step(
+            Ctx(job), make_printer=lambda b: ClientPrinter(c),
+            ui=FakeUi([_pick_all]))
+        assert kind == "skip" and "already processed" in text
+        assert job.read_bytes() == before
 
     def test_a_printer_without_multiace_is_skipped(self, pf, job):
         _, c, _ = pf
@@ -630,6 +637,28 @@ class TestLocalEngine:
                          ui=FakeUi([_pick_all]))
         assert job.read_bytes() == other.read_bytes()
 
+    def test_the_file_carries_restore_marks(self, pf, job):
+        _, c, _ = pf
+        plugin.send_step(Ctx(job), make_printer=lambda b: Counting(c),
+                         ui=FakeUi([_pick_all]))
+        assert b"; multiACE original: sha1=" in job.read_bytes()
+
+    def test_a_processed_file_is_restored_and_planned_again(self, pf, job,
+                                                            tmp_path):
+        _, c, _ = pf
+        export = job.read_bytes()
+        plugin.send_step(Ctx(job), make_printer=lambda b: Counting(c),
+                         ui=FakeUi([_pick_all]))
+        first = job.read_bytes()
+        assert first != export
+        p = Counting(c)
+        kind, text = plugin.send_step(Ctx(job), make_printer=lambda b: p,
+                                      ui=FakeUi([_pick_all]))
+        assert kind == "ok", text
+        assert job.read_bytes() == first          # same plan, same file
+        assert p.preflights == 0
+        assert os.listdir(job.parent) == [job.name]
+
     def test_a_printer_without_the_code_does_the_work_itself(self, pf, job):
         _, c, _ = pf
         p = Counting(c, pysrc=False)
@@ -806,7 +835,10 @@ def test_hub_upload_copies_match_the_plugin():
     if not hub.is_dir():
         pytest.skip("no orca_hub folder in this tree")
     copies = sorted(hub.glob("multiace_plus_*.py"))
-    assert copies
+    if not copies:
+        # the public release carries the plugin source only, not the
+        # per-platform upload copies
+        pytest.skip("no hub upload copies in this tree")
     for c in copies:
         assert c.read_bytes() == SRC.read_bytes(), c.name
 
@@ -1449,3 +1481,193 @@ def test_pop_window_starts_at_the_display_size(monkeypatch):
     assert w == round((600 - plugin.POP_TITLE_H) * 480 / 320)
     monkeypatch.setattr(plugin, "_pop_size", {"wh": (700, 400)})
     assert plugin.pop_start_size(P()) == (700, 400)
+
+
+class TestSeveralU1:
+    """Every OrcaSlicer printer profile with a printer address is a U1 to
+    print on; the window offers a choice when there is more than one."""
+
+    class Preset:
+        def __init__(self, name, host, default=False):
+            self.name, self.host, self.is_default = name, host, default
+
+        def config_value(self, key):
+            return self.host if key == "print_host" else None
+
+        def label(self, no_alias=False):
+            return self.name
+
+    def _orca(self, presets):
+        class PC:
+            def size(self):
+                return len(presets)
+
+            def preset(self, i):
+                return presets[i]
+
+        bundle = type("B", (), {"printers": PC()})()
+        host = type("H", (), {"preset_bundle": staticmethod(lambda: bundle)})
+        return type("O", (), {"host": host})
+
+    def test_profiles_one_per_address(self, monkeypatch):
+        P = self.Preset
+        monkeypatch.setattr(plugin, "orca", self._orca([
+            P("default", "", default=True), P("U1 left", "192.168.1.50"),
+            P("U1 left PETG", "http://192.168.1.50:7125"),
+            P("U1 right", "192.168.1.51"), P("no host", "")]))
+        got = plugin.u1_profiles("http://192.168.1.50/multiace")
+        assert got == [
+            {"base": "http://192.168.1.50/multiace", "name": "U1 left"},
+            {"base": "http://192.168.1.51/multiace", "name": "U1 right"}]
+
+    def test_no_orca_keeps_the_current(self, monkeypatch):
+        monkeypatch.setattr(plugin, "orca", None)
+        assert plugin.u1_profiles("http://x/multiace") == [
+            {"base": "http://x/multiace", "name": "http://x/multiace"}]
+
+    def test_upload_and_print_goes_to_moonraker(self):
+        seen = {}
+
+        class P(plugin.Printer):
+            def upload(self, path, file_path, name, fields=None, base=None):
+                seen.update(path=path, fields=fields, base=base, name=name)
+                return {}
+
+        P("http://192.168.1.51/multiace").upload_and_print("/tmp/f", "a.gcode")
+        assert seen == {"path": "/server/files/upload",
+                        "fields": {"root": "gcodes", "print": "true"},
+                        "base": "http://192.168.1.51", "name": "a.gcode"}
+
+
+def test_print_on_another_u1(pf, job):
+    """The window switches to the second U1, plans with its spools and
+    sends the finished file there; OrcaSlicer's own upload is stopped."""
+    _, c, _ = pf
+    sent = {}
+
+    def make(base):
+        p = ClientPrinter(c)
+        p.base = base
+        p.origin = base.rsplit("/multiace", 1)[0]
+
+        def up(file_path, name):
+            sent["to"] = p.base
+            sent["head"] = open(file_path, "rb").read(1 << 20)
+        p.upload_and_print = up
+        return p
+
+    profiles = [{"base": "http://u1/multiace", "name": "U1 left"},
+                {"base": "http://u2/multiace", "name": "U1 right"}]
+    ui = FakeUi([
+        lambda m: {"action": "printer", "base": "http://u2/multiace"},
+        lambda m: {"action": "send",
+                   "choice": {str(r["t"]): r["default"] or r["options"][0]
+                              for r in m["view"]["rows"]}}])
+    kind, text = plugin.run_window(Ctx(job), make("http://u1/multiace"),
+                                   str(job), "j.gcode", known=True, ui=ui,
+                                   profiles=profiles, make_printer=make)
+    assert kind == "stop" and "u2" in text, text
+    assert sent["to"] == "http://u2/multiace"
+    assert plugin.PROCESSED_MARKER in sent["head"]
+    views = [p["view"] for p in ui.posts if p["type"] == "view"]
+    assert [x["base"] for x in views[0]["printers"] if x["on"]] == \
+        ["http://u1/multiace"]
+    assert [x["base"] for x in views[-1]["printers"] if x["on"]] == \
+        ["http://u2/multiace"]
+
+
+class TestOptionsAndStep:
+    """The options window's switch and the automatic send step."""
+
+    def _orca(self, tmp_path, model, value, updates):
+        class Pr:
+            def config_value(self, key):
+                return model if key == "printer_model" else None
+
+        bundle = type("B", (), {
+            "current_printer_preset": staticmethod(lambda: Pr()),
+            "full_config_value": staticmethod(lambda k: value)})()
+        proc = type("P", (), {"update": staticmethod(
+            lambda k, v: updates.append((k, v)))})
+        host = type("H", (), {
+            "preset_bundle": staticmethod(lambda: bundle),
+            "preset": type("PS", (), {"process": proc}),
+            "plugin": type("PL", (), {
+                "storage": staticmethod(lambda: str(tmp_path))})})
+        return type("O", (), {"host": host})
+
+    def test_settings_round_trip(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(plugin, "orca", self._orca(tmp_path, "", "", []))
+        assert plugin.load_settings() == {"auto_step": True,
+                                          "seen_options": False}
+        plugin.save_settings({"auto_step": False, "bogus": True})
+        assert plugin.load_settings()["auto_step"] is False
+
+    def test_step_added_only_for_a_u1(self, tmp_path, monkeypatch):
+        ups = []
+        monkeypatch.setattr(plugin, "orca", self._orca(
+            tmp_path, "Snapmaker U1", '"Other plugin"', ups))
+        assert plugin.step_status() == "missing" and not ups
+        assert plugin.step_status(add=True) == "added"
+        assert ups == [("slicing_pipeline_plugin",
+                        '"Other plugin";"%s"' % plugin.SEND_NAME)]
+        monkeypatch.setattr(plugin, "orca", self._orca(
+            tmp_path, "Bambu P1S", "", ups))
+        assert plugin.step_status(add=True) == "not_u1"
+        monkeypatch.setattr(plugin, "orca", self._orca(
+            tmp_path, "Snapmaker U1", '"%s"' % plugin.SEND_NAME, ups))
+        assert plugin.step_status(add=True) == "present"
+
+
+def test_step_watch_writes_once_per_profile_change(monkeypatch):
+    """A profile edit drops a running slice: the watch writes only right
+    after the printer or process profile changed, once per change."""
+    now = {"p": ("U1 left", "0.20 Standard")}
+    calls = []
+    monkeypatch.setattr(plugin, "load_settings", lambda: {"auto_step": True})
+    monkeypatch.setattr(plugin, "current_profiles", lambda: now["p"])
+    monkeypatch.setattr(plugin, "step_status",
+                        lambda add=False: calls.append(now["p"]) or "added")
+    w = plugin.StepWatch()
+    w.tick()
+    w.tick()
+    w.tick()
+    assert calls == [("U1 left", "0.20 Standard")]
+    now["p"] = ("U1 right", "0.20 Standard @right")
+    w.tick()
+    w.tick()
+    assert len(calls) == 2
+    monkeypatch.setattr(plugin, "load_settings", lambda: {"auto_step": False})
+    now["p"] = ("U1 left", "0.20 Standard")
+    w.tick()
+    assert len(calls) == 2
+
+
+def test_switch_to_an_offline_u1(pf, job):
+    """A U1 that does not answer: quick message, marked offline, the old
+    U1 stays."""
+    _, c, _ = pf
+
+    def make(base):
+        p = ClientPrinter(c)
+        p.base = base
+        if "u2" in base:
+            def dead(timeout=None):
+                raise plugin.PrinterError("printer not reachable")
+            p.has_multiace = dead
+        return p
+
+    profiles = [{"base": "http://u1/multiace", "name": "U1 left"},
+                {"base": "http://u2/multiace", "name": "U1 right"}]
+    ui = FakeUi([
+        lambda m: {"action": "printer", "base": "http://u2/multiace"},
+        lambda m: {"action": "cancel"}])
+    plugin.run_window(Ctx(job), make("http://u1/multiace"), str(job),
+                      "j.gcode", known=True, ui=ui, profiles=profiles,
+                      make_printer=make)
+    err = [p for p in ui.posts if p["type"] == "error"]
+    assert err and "U1 right does not answer" in err[0]["text"]
+    views = [p["view"] for p in ui.posts if p["type"] == "view"]
+    last = {x["base"]: x for x in views[-1]["printers"]}
+    assert last["http://u2/multiace"]["offline"] is True
+    assert last["http://u1/multiace"]["on"] is True
