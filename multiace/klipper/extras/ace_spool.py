@@ -826,10 +826,14 @@ class SpoolMixin:
         heads have no connect-rescan, so a stale head binding would
         otherwise stick forever)."""
         try:
-            if is_clear:
-                return
             head = int(head)
-            if head < 0 or head > 3 or self.head_uses_ace(head):
+            if head < 0 or head > 3:
+                return
+            if is_clear:
+                self._head_tag_seen.pop(head, None)
+                self._head_tag_uid.pop(head, None)
+                return
+            if self.head_uses_ace(head):
                 return
             uid_hex = ''
             _uid = info.get('CARD_UID')
@@ -847,6 +851,10 @@ class SpoolMixin:
                                  str(_sku_i) if _sku_i > 0 else '') if c]
             if not cands:
                 return
+            if uid_hex:
+                self._head_tag_uid[head] = uid_hex
+            else:
+                self._head_tag_uid.pop(head, None)
             if self._head_tag_seen.get(head) == cands[0]:
                 return    # same card re-read - transition-only
             self._head_tag_seen[head] = cands[0]
@@ -2090,12 +2098,14 @@ class SpoolMixin:
         # picker and it gets 'A,B', and every side binds by itself from
         # then on. Only UIDs (the registry holds host-read UIDs, never an
         # article sku), only when not yet listed.
-        # LEARN_UID=0 (the web asks first): bind without
-        # learning. Absent = learn, as before (console use).
+        # LEARN_UID=0 (the web asks first): bind without learning. Absent =
+        # learn, as before (console use). ACE slots use the host UID; feeder
+        # heads use the physical card UID captured from their reader.
         _learn = gcmd.get_int('LEARN_UID', 1, minval=0, maxval=1)
-        if h is None and _learn:
+        if _learn:
             try:
-                _uid = self._slot_read_uid(a, sl)
+                _uid = (self._slot_read_uid(a, sl) if h is None
+                        else self._head_tag_uid.get(h, ''))
                 _sp = self._spools[sid]
                 if _uid and (self._sku_canon(_uid)
                              not in self._sku_codes(_sp.get('sku'))):
@@ -2109,33 +2119,36 @@ class SpoolMixin:
             except Exception as _e:
                 logging.info('[multiACE] [spool] UID learn skipped: %s'
                              % _e)
-            # Same for the tag's article CODE (Anycubic factory sku): a
-            # stock ACE 2 reports no card UID, so the code is the only
-            # thing the next read can match. An adopted Spoolman row
-            # carries only its generated SM<id>, and a read that matches
-            # nothing RELEASES a binding whose base differs - without the
-            # learn every restart undid the hand assignment. Two spools of
-            # one article then share the code: auto-bind stops for it and
-            # the hand choice sticks (the duplicate rule). Never a written
-            # SM<id>/bare-id tag - that id names its own spool.
-            try:
-                _code = self._slot_read_sku_raw(a, sl)
-                _sp = self._spools[sid]
-                _cc = self._sku_canon(_code)
-                if (_cc and _cc not in self._sku_codes(_sp.get('sku'))
-                        and not re.fullmatch(r'(?:sm)?\d+', _cc)
-                        and _cc != self._sku_canon(
-                            self._slot_read_uid(a, sl))):
-                    _old = (_sp.get('sku') or '').strip()
-                    _sp['sku'] = ('%s,%s' % (_old, _code)) if _old else _code
-                    logging.info('[multiACE] [spool] learned tag code %r '
-                                 'for spool #%s (sku now %r)'
-                                 % (_code, sid, _sp['sku']))
-                    self.log_always('[multiACE] spool #%s: learned tag '
-                                    'code %s' % (sid, _code))
-            except Exception as _e:
-                logging.info('[multiACE] [spool] tag code learn skipped: '
-                             '%s' % _e)
+            if h is None:
+                # Same for the tag's article CODE (Anycubic factory sku): a
+                # stock ACE 2 reports no card UID, so the code is the only
+                # thing the next read can match. An adopted Spoolman row
+                # carries only its generated SM<id>, and a read that matches
+                # nothing RELEASES a binding whose base differs - without the
+                # learn every restart undid the hand assignment. Two spools of
+                # one article then share the code: auto-bind stops for it and
+                # the hand choice sticks (the duplicate rule). Never a written
+                # SM<id>/bare-id tag - that id names its own spool.
+                try:
+                    _code = self._slot_read_sku_raw(a, sl)
+                    _sp = self._spools[sid]
+                    _cc = self._sku_canon(_code)
+                    if (_cc and _cc not in
+                            self._sku_codes(_sp.get('sku'))
+                            and not re.fullmatch(r'(?:sm)?\d+', _cc)
+                            and _cc != self._sku_canon(
+                                self._slot_read_uid(a, sl))):
+                        _old = (_sp.get('sku') or '').strip()
+                        _sp['sku'] = (('%s,%s' % (_old, _code))
+                                      if _old else _code)
+                        logging.info('[multiACE] [spool] learned tag code %r '
+                                     'for spool #%s (sku now %r)'
+                                     % (_code, sid, _sp['sku']))
+                        self.log_always('[multiACE] spool #%s: learned tag '
+                                        'code %s' % (sid, _code))
+                except Exception as _e:
+                    logging.info('[multiACE] [spool] tag code learn skipped: '
+                                 '%s' % _e)
         self._save_spool_db(backup=True)
         if h is None:
             self._warn_no_tag_code(a, sl, sid)
