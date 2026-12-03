@@ -395,6 +395,14 @@
    ]
   }
  },
+ "multiace/klipper/extras/ace_tipform.py": {
+  "hard": {},
+  "soft": {
+   "_stock_pull_moves": [
+    "AceTipform._read_stock_pull"
+   ]
+  }
+ },
  "multiace/klipper/extras/filament_feed_ace.py": {
   "hard": {
    "_ace_error": [

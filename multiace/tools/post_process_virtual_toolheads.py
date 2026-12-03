@@ -1746,7 +1746,9 @@ BG_INITIAL_LOAD = True
 # behind the loads (it primed a head the block had not loaded yet).
 # 14: a background swap for a cutter head gets ACE_CUT_HEAD before the
 #     T that releases the head.
-PP_FORMAT_VERSION = 14
+# 15: the file carries what it takes to restore the slicer export (inline
+#     restore marks, RESTORE_* below), so it can be processed again.
+PP_FORMAT_VERSION = 15
 
 # Written by both rewrites right after the pre-body tool select. A one-colour
 # export has no tool change in the body (Orca writes no change_filament_gcode
@@ -1762,6 +1764,404 @@ BLOCK_PRIME_DEFAULT_TEMP = 220.0
 
 START_TOOL_RE = re.compile(
     r'^;\s*multiACE start tool: HEAD=(\d+) ACE=(\d+) SLOT=(\d+)')
+
+# --------------------------------------------------------------------------
+# Restorable output. Every streaming pass writes its file through
+# _journal_io; the journal records which input line each output line carries.
+# The passes keep reading and writing clean gcode. Only at the very end the
+# marks go into the finished file:
+#   <line> ;MA+            an inserted line, dropped on restore
+#   <line> ;MA~ <orig>...  an output line that carries the original line(s)
+#                          (a replaced line, or lines a pass dropped)
+#   <line>                 an unchanged original line
+# plus a trailer line with the sha1 of the original text. Klipper ignores
+# everything after ';', so printing is unchanged. restore_original_to_file
+# rebuilds the export and checks it against the sha1.
+# --------------------------------------------------------------------------
+RESTORE_INS = ' ;MA+'
+RESTORE_ORIG = ' ;MA~ '
+RESTORE_TRAILER = '; multiACE original:'
+_RESTORE_TRAILER_RE = re.compile(
+    r'^; multiACE original: sha1=([0-9a-f]{40}) lines=(\d+) nl=([01])')
+
+try:
+    import threading as _threading
+    _JLOCAL = _threading.local()
+except Exception:            # no threads (Pyodide): a plain namespace
+    class _JLocal(object):
+        pass
+    _JLOCAL = _JLocal()
+
+
+class _PassJournal(object):
+    """One streaming pass: per output line, which input line(s) it carries.
+    car[j] >= 0: that input line; -1: none (inserted); -2: several, listed in
+    extra[j]. Arrays keep it at a few bytes per line on the printer."""
+
+    def __init__(self, fin, fout):
+        from array import array
+        self._fin = fin
+        self._fout = fout
+        self.in_name = getattr(fin, 'name', None)
+        self.out_name = getattr(fout, 'name', None)
+        self.car = array('l')
+        self.extra = {}
+        self.eof = []
+        self._buf = ''
+        self._cur = -1
+        self._cur_text = None
+        self._win = []           # (output index, text) written in the window
+        self._pending = []       # earlier inputs with no output yet
+        self._open_j = None      # a line already counted, still unterminated
+        self._closed = False
+
+    def _add(self, j, idxs):
+        """Append input indices to output line j, keeping them in order."""
+        v = self.car[j]
+        have = [] if v == -1 else ([v] if v >= 0 else self.extra[j])
+        allx = have + list(idxs)
+        if not allx:
+            return
+        if len(allx) == 1:
+            self.car[j] = allx[0]
+            self.extra.pop(j, None)
+        else:
+            self.car[j] = -2
+            self.extra[j] = allx
+
+    def __iter__(self):
+        close = self._close_window
+        for line in self._fin:
+            if self._cur_text is not None:
+                close()
+            self._cur += 1
+            self._cur_text = line
+            yield line
+        close()
+
+    def _close_window(self):
+        if self._cur_text is None:
+            return
+        if self._buf and self._open_j is None:
+            # an unterminated line written in this window belongs to it
+            self._line_out(self._buf)
+            self._open_j = len(self.car) - 1
+        cur, text = self._cur, self._cur_text
+        self._cur_text = None
+        win, self._win = self._win, []
+        if not win:
+            self._pending.append(cur)
+            return
+        if len(win) == 1 and not self._pending and self.car[win[0][0]] == -1:
+            self.car[win[0][0]] = cur          # the common case
+            return
+        pick = win[0][0]
+        for j, t in win:
+            if t == text:
+                pick = j
+                break
+        first = win[0][0]
+        if pick == first:
+            self._add(first, self._pending + [cur])
+        else:
+            if self._pending:
+                self._add(first, self._pending)
+            self._add(pick, [cur])
+        self._pending = []
+
+    def write(self, s):
+        self._fout.write(s)
+        if (not self._buf and s and s[-1] == '\n'
+                and s.find('\n') == len(s) - 1):
+            # the common case: exactly one whole line
+            self.car.append(-1)
+            if self._cur_text is not None:
+                self._win.append((len(self.car) - 1, s))
+            return len(s)
+        self._buf += s
+        while True:
+            k = self._buf.find('\n')
+            if k < 0:
+                break
+            if self._open_j is not None:
+                self._open_j = None      # counted when its window closed
+            else:
+                self._line_out(self._buf[:k + 1])
+            self._buf = self._buf[k + 1:]
+        return len(s)
+
+    def _line_out(self, text):
+        self.car.append(-1)
+        if self._cur_text is not None:
+            self._win.append((len(self.car) - 1, text))
+
+    def writelines(self, lines):
+        for l in lines:
+            self.write(l)
+
+    def finish(self):
+        if self._closed:
+            return
+        self._closed = True
+        if self._buf and self._open_j is None:
+            self._line_out(self._buf)
+        self._buf = ''
+        self._close_window()
+        self.eof = list(self._pending)
+        self._pending = []
+
+    def src(self, j):
+        v = self.car[j]
+        return [] if v == -1 else ([v] if v >= 0 else self.extra[j])
+
+    def __getattr__(self, name):
+        return getattr(self._fout, name)
+
+
+class RestoreJournal(object):
+    """Collects the passes of one preflight run (see _journal_io)."""
+
+    def __init__(self):
+        self.passes = []
+        self.failed = None
+
+    def run(self, fn, *args, **kwargs):
+        """Call fn with this journal active in the current thread."""
+        prev = getattr(_JLOCAL, 'journal', None)
+        _JLOCAL.journal = self
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            for p in self.passes:
+                p.finish()
+            _JLOCAL.journal = prev
+
+    def new_pass(self, fin, fout):
+        for p in self.passes:
+            p.finish()
+        p = _PassJournal(fin, fout)
+        self.passes.append(p)
+        return p, p
+
+    def _chain(self, src_path, final_path):
+        """The passes from src_path to final_path, in recording order. The
+        temp files ping-pong (a, b, a), so the chain follows the order the
+        passes ran in, not the file names alone."""
+        def _same(x, y):
+            try:
+                return os.path.abspath(str(x)) == os.path.abspath(str(y))
+            except Exception:
+                return False
+        start = None
+        for k, p in enumerate(self.passes):
+            if _same(p.in_name, src_path):
+                start = k
+        if start is None:
+            return None
+        chain = [self.passes[start]]
+        for p in self.passes[start + 1:]:
+            if _same(p.in_name, chain[-1].out_name):
+                chain.append(p)
+        while chain and not _same(chain[-1].out_name, final_path):
+            chain.pop()
+        return chain or None
+
+    def compose(self, src_path, final_path):
+        """The last pass of the chain, re-pointed at the ORIGINAL lines
+        (car/extra/eof as in _PassJournal), or None when the passes do not
+        chain from src_path to final_path."""
+        from array import array
+        chain = self._chain(src_path, final_path)
+        if not chain:
+            return None
+        car, extra, eof = chain[0].car, dict(chain[0].extra), list(chain[0].eof)
+
+        def _src(i):
+            v = car[i]
+            return [] if v == -1 else ([v] if v >= 0 else extra[i])
+
+        for p in chain[1:]:
+            ncar, nextra = array('l'), {}
+            for j in range(len(p.car)):
+                v = p.car[j]
+                if v == -1:
+                    ncar.append(-1)
+                    continue
+                if v >= 0:
+                    w = car[v]
+                    ncar.append(w)
+                    if w == -2:
+                        nextra[len(ncar) - 1] = extra[v]
+                    continue
+                acc = []
+                for i in p.extra[j]:
+                    acc.extend(_src(i))
+                if not acc:
+                    ncar.append(-1)
+                elif len(acc) == 1:
+                    ncar.append(acc[0])
+                else:
+                    ncar.append(-2)
+                    nextra[len(ncar) - 1] = acc
+            tail = []
+            for i in p.eof:
+                tail.extend(_src(i))
+            car, extra, eof = ncar, nextra, tail + eof
+        return car, extra, eof
+
+    def finish(self, src_path, final_path, out_path):
+        """Write final_path with restore marks to out_path. True on success;
+        False leaves out_path unwritten (the caller keeps final_path)."""
+        try:
+            if self._finish(src_path, final_path, out_path):
+                return True
+        except Exception as e:
+            self.failed = 'restore marks: %s' % e
+        try:
+            os.remove(str(out_path))
+        except OSError:
+            pass
+        return False
+
+    def _finish(self, src_path, final_path, out_path):
+        import hashlib
+        comp = self.compose(src_path, final_path)
+        if comp is None:
+            self.failed = 'passes do not chain'
+            return False
+        car, extra, eof = comp
+        h = hashlib.sha1()
+        nl = 1
+        n_orig = 0
+        with open(str(src_path), 'r', encoding='utf-8', errors='replace') as fo, \
+             open(str(final_path), 'r', encoding='utf-8', errors='replace') as ff, \
+             open(str(out_path), 'w', encoding='utf-8') as fw:
+            want = 0
+            orig_it = iter(fo)
+
+            def _next_orig(idx):
+                nonlocal want, nl, n_orig
+                if idx != want:
+                    raise ValueError('original lines out of order (%d/%d)'
+                                     % (idx, want))
+                o = next(orig_it)
+                want += 1
+                n_orig += 1
+                h.update(o.encode('utf-8'))
+                nl = 1 if o.endswith('\n') else 0
+                o = o[:-1] if o.endswith('\n') else o
+                if (RESTORE_ORIG.strip() in o or RESTORE_INS.strip() in o):
+                    raise ValueError('original holds a restore mark')
+                return o
+
+            n_out = 0
+            for j, line in enumerate(ff):
+                n_out = j + 1
+                if j >= len(car):
+                    raise ValueError('more output lines than recorded')
+                text = line[:-1] if line.endswith('\n') else line
+                if (RESTORE_ORIG.strip() in text
+                        or RESTORE_INS.strip() in text):
+                    raise ValueError('output holds a restore mark')
+                v = car[j]
+                idxs = [] if v == -1 else ([v] if v >= 0 else extra[j])
+                origs = [_next_orig(i) for i in idxs]
+                if not origs:
+                    fw.write(text + RESTORE_INS + '\n')
+                elif len(origs) == 1 and origs[0] == text:
+                    fw.write(text + '\n')
+                else:
+                    fw.write(text + ''.join(RESTORE_ORIG + o for o in origs)
+                             + '\n')
+            if n_out != len(car):
+                raise ValueError('fewer output lines than recorded')
+            for i in eof:
+                fw.write(RESTORE_ORIG + _next_orig(i) + '\n')
+            # anything the journal never saw (should not happen)
+            for _rest in orig_it:
+                raise ValueError('original lines not carried')
+            fw.write('%s sha1=%s lines=%d nl=%d%s\n'
+                     % (RESTORE_TRAILER, h.hexdigest(), n_orig, nl,
+                        RESTORE_INS))
+        return True
+
+
+def _journal_io(fin, fout):
+    """(fin, fout) for a streaming pass: the journal's wrappers when a
+    RestoreJournal runs in this thread, else the files themselves."""
+    j = getattr(_JLOCAL, 'journal', None)
+    if j is None:
+        return fin, fout
+    return j.new_pass(fin, fout)
+
+
+def has_restore_info(path):
+    """True when a processed file carries the restore trailer."""
+    try:
+        with open(str(path), 'rb') as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 4096))
+            tail = f.read().decode('utf-8', errors='replace')
+    except OSError:
+        return False
+    return RESTORE_TRAILER in tail
+
+
+def restore_original_to_file(in_path, out_path):
+    """Rebuild the slicer export from a processed file with restore marks.
+    Returns (True, None) when out_path holds the export, checked against the
+    sha1 in the trailer, else (False, reason) and out_path is left alone or
+    removed."""
+    import hashlib
+    tmp = str(out_path) + '.part'
+    try:
+        h = hashlib.sha1()
+        n = 0
+        trailer = None
+        last = None
+        with open(str(in_path), 'r', encoding='utf-8', errors='replace') as fi, \
+             open(tmp, 'w', encoding='utf-8') as fw:
+            def _emit(o):
+                nonlocal n, last
+                if last is not None:
+                    fw.write(last + '\n')
+                    h.update((last + '\n').encode('utf-8'))
+                last = o
+                n += 1
+            for line in fi:
+                text = line[:-1] if line.endswith('\n') else line
+                if text.startswith(RESTORE_TRAILER):
+                    trailer = _RESTORE_TRAILER_RE.match(text)
+                    continue
+                if text.endswith(RESTORE_INS):
+                    continue
+                k = text.find(RESTORE_ORIG)
+                if k >= 0:
+                    for o in text[k + len(RESTORE_ORIG):].split(RESTORE_ORIG):
+                        _emit(o)
+                    continue
+                _emit(text)
+            if trailer is None:
+                raise ValueError('no restore information in this file')
+            if last is not None:
+                tail = last + ('\n' if trailer.group(3) == '1' else '')
+                fw.write(tail)
+                h.update(tail.encode('utf-8'))
+        if n != int(trailer.group(2)):
+            raise ValueError('line count does not match (%d of %s)'
+                             % (n, trailer.group(2)))
+        if h.hexdigest() != trailer.group(1):
+            raise ValueError('checksum does not match')
+        os.replace(tmp, str(out_path))
+        return True, None
+    except Exception as e:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False, str(e)
+
 
 def detect_processed(text):
     """(processed: bool, fmt: int|None) for a gcode HEAD chunk or plan
@@ -2303,6 +2703,7 @@ def rewrite_head_mode_to_file(in_path, out_path, assignment, ace_head=None,
 
     with open(in_path, 'r', encoding='utf-8', errors='replace') as fin, \
          open(out_path, 'w', encoding='utf-8') as fout:
+        fin, fout = _journal_io(fin, fout)
         for line_no, line in enumerate(fin):
             seen += len(line.encode('utf-8', errors='ignore'))
             stripped = line.rstrip('\r\n')
@@ -4046,7 +4447,15 @@ def apply_remap_to_file(in_path, out_path, remap, progress=None):
     is empty the input is just copied unchanged."""
     import shutil
     if not remap:
-        shutil.copyfile(in_path, out_path)
+        if getattr(_JLOCAL, 'journal', None) is not None:
+            # line by line, so the restore journal sees the copy
+            with open(in_path, 'r', encoding='utf-8', errors='replace') as fin, \
+                 open(out_path, 'w', encoding='utf-8') as fout:
+                fin, fout = _journal_io(fin, fout)
+                for line in fin:
+                    fout.write(line)
+        else:
+            shutil.copyfile(in_path, out_path)
         if progress is not None:
             try:
                 size = os.path.getsize(in_path)
@@ -4070,6 +4479,7 @@ def apply_remap_to_file(in_path, out_path, remap, progress=None):
     last_pr = 0
     with open(in_path, 'r', encoding='utf-8', errors='replace') as fin, \
          open(out_path, 'w', encoding='utf-8') as fout:
+        fin, fout = _journal_io(fin, fout)
         for line in fin:
             seen += len(line.encode('utf-8', errors='ignore'))
             stripped = line.rstrip('\r\n')
@@ -4261,6 +4671,7 @@ def rewrite_to_file(in_path, out_path, progress=None, pickup_cleaning=False):
 
     with open(in_path, 'r', encoding='utf-8', errors='replace') as fin, \
          open(out_path, 'w', encoding='utf-8') as fout:
+        fin, fout = _journal_io(fin, fout)
         for _raw_no, line in enumerate(fin):
             seen += len(line.encode('utf-8', errors='ignore'))
             stripped = line.rstrip('\r\n')
@@ -4801,6 +5212,7 @@ def inject_auto_load_to_file(in_path, out_path, progress=None, only_heads=None,
     injected = False
     with open(in_path, 'r', encoding='utf-8', errors='replace') as fin, \
          open(out_path, 'w', encoding='utf-8') as fout:
+        fin, fout = _journal_io(fin, fout)
         for line_no, line in enumerate(fin):
             seen += len(line.encode('utf-8', errors='ignore'))
             if line_no in in_block_set:
@@ -4838,6 +5250,7 @@ def apply_layer_remap_to_file(in_path, out_path, layer_info, progress=None):
         last_pr = 0
         with open(in_path, 'r', encoding='utf-8', errors='replace') as fin, \
              open(out_path, 'w', encoding='utf-8') as fout:
+            fin, fout = _journal_io(fin, fout)
             for line in fin:
                 seen += len(line.encode('utf-8', errors='ignore'))
                 fout.write(line)
@@ -4898,6 +5311,7 @@ def apply_layer_remap_to_file(in_path, out_path, layer_info, progress=None):
     last_pr = 0
     with open(in_path, 'r', encoding='utf-8', errors='replace') as fin, \
          open(out_path, 'w', encoding='utf-8') as fout:
+        fin, fout = _journal_io(fin, fout)
         for line in fin:
             seen += len(line.encode('utf-8', errors='ignore'))
             stripped = line.rstrip('\r\n')

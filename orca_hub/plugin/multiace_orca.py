@@ -4,7 +4,7 @@
 # [tool.orcaslicer.plugin]
 # name = "multiACE+"
 # description = "Preview. Assign slicer colours to the spools loaded in multiACE+ before a print is sent to a Snapmaker U1. Needs multiACE+ 1.94 or newer on the printer."
-# version = "1.97.1"
+# version = "1.97.6"
 # author = "decay71"
 # ///
 # SPDX-License-Identifier: GPL-3.0-only
@@ -44,13 +44,15 @@ try:
 except ImportError:      # imported outside OrcaSlicer (tests)
     orca = None
 
-VERSION = "1.97.1"
+VERSION = "1.97.6"
 PROCESSED_MARKER = b"; multiACE processed:"
 SEND_NAME = "multiACE+ - assign and send"
 OLD_SEND_NAME = "multiACE - assign and send"      # before 1.95.60
 PAGE_NAME = "multiACE+"
 
 HTTP_TIMEOUT = 20.0
+SWITCH_TIMEOUT = 3.0          # another U1 in the window: answer quickly or offline
+OFFLINE_TEXT = "%s does not answer. Is it switched off or offline?"
 UPLOAD_TIMEOUT = 600.0
 JOB_TIMEOUT = 900.0
 POLL_S = 0.5
@@ -127,7 +129,7 @@ class Printer:
             err.status = None
             raise err
 
-    def grant(self):
+    def grant(self, timeout=5.0):
         """Touch the bare printer address so OrcaSlicer asks ONCE for the
         whole host. A permission given for a URL with a path or query only
         covers that exact URL, and the status URL changes with every job.
@@ -140,7 +142,7 @@ class Printer:
         try:
             urllib.request.urlopen(urllib.request.Request(
                 "%s://%s" % (parts.scheme, host), method="HEAD"),
-                timeout=5.0).close()
+                timeout=timeout).close()
         except Exception:
             pass
 
@@ -265,11 +267,11 @@ class Printer:
                 out.write(chunk)
 
     # the calls
-    def has_multiace(self):
+    def has_multiace(self, timeout=HTTP_TIMEOUT):
         """True when the address answers as multiACE. A printer without it
         (404) is False; one that cannot be reached raises."""
         try:
-            return isinstance(self.get_json("/api/version"), dict)
+            return isinstance(self.get_json("/api/version", timeout), dict)
         except PrinterError as e:
             if getattr(e, "status", None) is None:
                 raise
@@ -320,6 +322,13 @@ class Printer:
 
     def set_options(self, options):
         return self.post_json("/api/orca/options", options)
+
+    def upload_and_print(self, file_path, name):
+        """Hand a finished file to this printer and start it (Moonraker),
+        for a U1 other than the one OrcaSlicer itself sends to."""
+        return self.upload("/server/files/upload", file_path, name,
+                           fields={"root": "gcodes", "print": "true"},
+                           base=self.origin)
 
     def send_prefs(self):
         """Remembered send-window choices the printer keeps for the web
@@ -818,6 +827,16 @@ class LocalEngine:
                   errors="replace") as fh:
             return self.core.parse_meta(self.pp, fh, with_header=True)
 
+    def restore(self, gcode_path):
+        """A file multiACE already processed, turned back into the slicer
+        export in place: "none" (not processed), "restored", or
+        "failed: <reason>" (the printer's code cannot, or the file has no
+        restore information)."""
+        fn = getattr(self.core, "restore_if_processed", None)
+        if fn is None:
+            return "failed: this multiACE cannot restore a processed file"
+        return fn(self.pp, gcode_path)
+
     def report(self, gcode_path, name):
         colors, types_, naces, _used, plan, meta, header = \
             self._parse(gcode_path)
@@ -873,8 +892,16 @@ class LocalEngine:
             if progress:
                 progress(pc, st)
         tmp_a, tmp_b = gcode_path + ".ma_a", gcode_path + ".ma_b"
+        core = self.core
+        # restore marks like the printer writes them (multiACE+ 1.99); an
+        # older printer's code has no journal and writes the file without
+        journal = (core.restore_journal(self.pp)
+                   if hasattr(core, "restore_journal") else None)
+        run = getattr(core, "run_journaled", None) or (
+            lambda jj, fn, *a, **k: fn(*a, **k))
         try:
-            final = self.core.rewrite_pipeline(
+            final = run(
+                journal, core.rewrite_pipeline,
                 self.pp, src_path=gcode_path, tmp_a=tmp_a, tmp_b=tmp_b,
                 slicer_colors=colors, slicer_types=types_, num_aces=naces,
                 live_slots=self.live_slots, head_ctx=self.head_ctx,
@@ -885,7 +912,7 @@ class LocalEngine:
             prefs = [bool(body.get(k)) for k in PREF_KEYS]
             if any(prefs):
                 other = tmp_b if final == tmp_a else tmp_a
-                self.core.prepend_print_prefs(final, other, *prefs)
+                run(journal, core.prepend_print_prefs, final, other, *prefs)
                 final = other
             if body.get("eject"):
                 unload = "unload" in body["eject"]
@@ -896,16 +923,21 @@ class LocalEngine:
                                        "after the print, update it first")
                 other = tmp_b if final == tmp_a else tmp_a
                 if unload:
-                    self.core.append_eject(final, other, [], True)
+                    run(journal, core.append_eject, final, other, [], True)
                 elif "all" in body["eject"]:
                     if not hasattr(self.core, "eject_wants_all"):
                         raise PrinterError("this multiACE cannot eject all "
                                            "after the print, update it first")
-                    self.core.append_eject(final, other, [], False, True)
+                    run(journal, core.append_eject, final, other, [], False,
+                        True)
                 else:
-                    self.core.append_eject(
-                        final, other, self.core.eject_slots(body["eject"]))
+                    run(journal, core.append_eject, final, other,
+                        core.eject_slots(body["eject"]))
                 final = other
+            if journal is not None:
+                # last step, after prefs and eject: the marks read the export
+                other = tmp_b if final == tmp_a else tmp_a
+                final = core.finish_restore(journal, gcode_path, final, other)
             with open(final, "rb") as fh:
                 if PROCESSED_MARKER not in fh.read(1 << 20):
                     raise PrinterError("the file came out unprocessed")
@@ -1099,6 +1131,11 @@ def extract_thumbnail(gcode_path, limit=4 << 20):
             continue
         best, area = b64, size
     return "data:image/png;base64," + best if best else ""
+
+
+class ProcessedRefused(PrinterError):
+    """The file was already processed by multiACE and cannot be turned back
+    into the slicer export: it is sent as it is, like before."""
 
 
 def already_processed(path):
@@ -1342,6 +1379,8 @@ header,main,footer{background:var(--bg)}
 header{display:flex;align-items:center;gap:14px;padding:12px 18px;border-bottom:1px solid var(--line)}
 .logo{font-size:20px;font-weight:600;flex:none}
 .logo span{color:var(--acc)}
+#tgt{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font:inherit;font-size:13px;max-width:240px}
+#tgt[hidden]{display:none}
 #file{color:var(--mut);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .sum{display:flex;gap:18px;margin-left:auto;color:var(--mut);font-size:12px;flex:none}
 .sum b{color:var(--fg);font-weight:600;font-size:14px;display:block}
@@ -1447,7 +1486,7 @@ button.b:hover:not(:disabled){border-color:var(--acc)}
 button.b.go{background:var(--acc);border-color:var(--acc);color:var(--accfg);font-weight:600}
 button.b:disabled{opacity:.45;cursor:default}
 </style></head><body>
-<header><div class="logo">m<span>U</span>lt<span>1</span>ACE<span>+</span></div><div id="file"></div><div class="sum" id="sum"></div></header>
+<header><div class="logo">m<span>U</span>lt<span>1</span>ACE<span>+</span></div><select id="tgt" hidden></select><div id="file"></div><div class="sum" id="sum"></div></header>
 <main>
  <div class="plans" id="plans" hidden></div>
  <div class="top"><div class="tl">
@@ -1483,7 +1522,7 @@ const T = DE ? {
   inbox:"Datei wird an den Preflight übergeben ...", head:"Kopf", feeder:"Feeder", empty:"leer", unset:"nicht gesetzt", sethere:"Spule für Farbe {n} hier einlegen oder Material setzen",
   llight:"Licht", look:"Drucker ansehen", lscreen:"Display", lcam:"Kamera", lpanel:"multiACE mini", lwait:"Warte auf Bild ...", lerr:"Kein Bild",
   mv:"umlegen", mvhere:"Farbe {n} hierher umlegen", ld:"einlegen", ldhere:"Spule für Farbe {n} hier einlegen", copy:"zweite Spule",
-  sc_reorder:"Nur umsortieren", sc_all:"Alle Slots nutzen", recalc:"Pläne werden neu berechnet ...", notpossible:"nicht möglich", off_layer:"Keine Aufteilung, bei der jeder Kopf pro Schicht nur eine Farbe druckt.", off_loaded:"Passt nicht auf die geladenen Spulen. Mit \u201eAlle Slots nutzen\u201c schlägt der Plan vor, welche Spule wohin gehört.", off_many:"Zu viele Farben für die Köpfe und Slots.", keeplock:"Gesperrte Spulen nicht bewegen", keeplock_tip:"Spulen mit Eject-Sperre bleiben, wo sie sind: kein Plan legt sie um oder etwas anderes in ihren Slot.", subwarn:"Untertyp passt nicht: Slicer {a}, Spule {b}", rf:"Neu berechnen", rftip:"Die Spulen haben sich geändert. Der gewählte Plan bleibt stehen, bis du neu berechnest.",
+  sc_reorder:"Nur umsortieren", sc_all:"Alle Slots nutzen", printon:"Drucken auf", offline:"offline", recalc:"Pläne werden neu berechnet ...", notpossible:"nicht möglich", off_layer:"Keine Aufteilung, bei der jeder Kopf pro Schicht nur eine Farbe druckt.", off_loaded:"Passt nicht auf die geladenen Spulen. Mit \u201eAlle Slots nutzen\u201c schlägt der Plan vor, welche Spule wohin gehört.", off_many:"Zu viele Farben für die Köpfe und Slots.", keeplock:"Gesperrte Spulen nicht bewegen", keeplock_tip:"Spulen mit Eject-Sperre bleiben, wo sie sind: kein Plan legt sie um oder etwas anderes in ihren Slot.", subwarn:"Untertyp passt nicht: Slicer {a}, Spule {b}", rf:"Neu berechnen", rftip:"Die Spulen haben sich geändert. Der gewählte Plan bleibt stehen, bis du neu berechnest.",
   ldask:"Dieser Plan braucht noch {n} Spule(n) an anderer Stelle, siehe ⇄. Erst einlegen, das Fenster sieht es von selbst. Nochmal klicken sendet trotzdem, der Drucker lehnt dann ab, solange Spulen fehlen.",
   mvask:"Dieser Plan braucht noch {n} umgelegte Spule(n), siehe ⇄. Erst umlegen und neu senden. Nochmal klicken druckt mit den Spulen, wie sie jetzt liegen.",
   needs:"braucht", has:"Spule hat noch", todo:"Noch nicht zugeordnet: Farbe", nofit:"keine passende Spule geladen",
@@ -1503,7 +1542,7 @@ const T = DE ? {
   inbox:"Handing the file to the preflight ...", head:"Head", feeder:"Feeder", empty:"empty", unset:"not set", sethere:"load a spool for colour {n} here or set its material",
   llight:"Light", look:"Look at the printer", lscreen:"Display", lcam:"Camera", lpanel:"multiACE mini", lwait:"Waiting for a picture ...", lerr:"No picture",
   mv:"to move", mvhere:"move colour {n} here", ld:"to load", ldhere:"load a spool for colour {n} here", copy:"second spool",
-  sc_reorder:"Only reorder", sc_all:"Use all slots", recalc:"Recalculating the plans ...", notpossible:"not possible", off_layer:"No split where each head prints only one colour per layer.", off_loaded:"Does not fit the loaded spools. 'Use all slots' proposes where each spool goes.", off_many:"Too many colours for the heads and slots.", keeplock:"Don't move locked spools", keeplock_tip:"Spools with an eject lock stay where they are: no plan moves them or puts anything else into their slot.", subwarn:"Sub-type differs: slicer {a}, spool {b}", rf:"Recalculate", rftip:"The spools changed. The chosen plan stays as it is until you recalculate.",
+  sc_reorder:"Only reorder", sc_all:"Use all slots", printon:"Print on", offline:"offline", recalc:"Recalculating the plans ...", notpossible:"not possible", off_layer:"No split where each head prints only one colour per layer.", off_loaded:"Does not fit the loaded spools. 'Use all slots' proposes where each spool goes.", off_many:"Too many colours for the heads and slots.", keeplock:"Don't move locked spools", keeplock_tip:"Spools with an eject lock stay where they are: no plan moves them or puts anything else into their slot.", subwarn:"Sub-type differs: slicer {a}, spool {b}", rf:"Recalculate", rftip:"The spools changed. The chosen plan stays as it is until you recalculate.",
   ldask:"This plan still needs {n} spool(s) elsewhere, see ⇄. Load them first, the window picks it up. Click once more to send anyway; the printer refuses while spools are missing.",
   mvask:"This plan still needs {n} spool(s) moved, see ⇄. Move them and send again. Click once more to print with the spools as they lie now.",
   needs:"needs", has:"spool has", todo:"Not assigned yet: colour", nofit:"no matching spool loaded",
@@ -1622,6 +1661,12 @@ function tile(x, n, a){
 }
 function render(){
   $("file").textContent = view.filename || "";
+  const pr = view.printers || [];          // print on another U1 OrcaSlicer knows
+  $("tgt").hidden = pr.length < 2; $("tgt").title = T.printon; $("tgt").disabled = busy;
+  if (pr.length > 1 && $("tgt").dataset.sig !== JSON.stringify(pr)) {
+    $("tgt").dataset.sig = JSON.stringify(pr);
+    $("tgt").innerHTML = pr.map(p => '<option value="' + esc(p.base) + '"' + (p.on ? " selected" : "") + ">" + esc(p.name) + (p.offline ? " (" + T.offline + ")" : "") + "</option>").join(""); }
+  const prOn = pr.find(p => p.on); if (prOn) $("tgt").value = prOn.base;
   count();
   const p0 = cur(), same = !!p0 || isDefault(), s = p0 || view.summary || {};
   const parts = [[view.rows.length, T.colors]];
@@ -1921,6 +1966,7 @@ $("live").addEventListener("pointerdown", e => { if (e.target === $("live")) liv
 $("thumb").onclick = () => $("thumb").parentNode.classList.toggle("big");
 document.addEventListener("keydown", e => { if (e.key === "Escape") { $("thumb").parentNode.classList.remove("big"); if (live) liveShow(null); } });
 $("tnote").onclick = () => { if (!busy && $("tnote").title) say($("tnote").title, "warn"); };
+$("tgt").onchange = () => { recalc(true); window.orca.postMessage({action:"printer", base: $("tgt").value}); };
 $("go").onclick = () => fire("send");
 $("queue").onclick = () => fire("queue");
 $("pre").onclick = () => { lock(true); say(T.inbox); window.orca.postMessage({action:"preflight"}); };
@@ -1990,6 +2036,256 @@ def with_send_step(current):
         return None if renamed == current else renamed
     return quoted if not renamed else renamed + ";" + quoted
 
+
+
+# --- settings kept on this computer, and the automatic send step ---------
+STEP_WATCH_S = 2.0           # how often the profiles in use are looked at
+STEP_KEY = "slicing_pipeline_plugin"
+_SETTINGS_DEFAULT = {"auto_step": True, "seen_options": False}
+_settings_lock = threading.Lock()
+
+
+def settings_path():
+    """settings.json in the plugin's own storage folder (OrcaSlicer gives
+    each plugin one); '' when OrcaSlicer offers none."""
+    try:
+        root = orca.host.plugin.storage()
+    except Exception:
+        return ""
+    if not root:
+        return ""
+    try:
+        os.makedirs(root, exist_ok=True)
+    except OSError:
+        return ""
+    return os.path.join(root, "settings.json")
+
+
+def load_settings():
+    out = dict(_SETTINGS_DEFAULT)
+    path = settings_path()
+    if not path:
+        return out
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            got = json.load(fh)
+        for k in _SETTINGS_DEFAULT:
+            if isinstance(got.get(k), bool):
+                out[k] = got[k]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return out
+
+
+def save_settings(changes):
+    with _settings_lock:
+        cur = load_settings()
+        cur.update({k: bool(v) for k, v in changes.items()
+                    if k in _SETTINGS_DEFAULT})
+        path = settings_path()
+        if path:
+            tmp = path + ".tmp"
+            try:
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(cur, fh)
+                os.replace(tmp, path)
+            except OSError:
+                pass
+        return cur
+
+
+def step_status(add=False):
+    """Is the send step in the process profile in use? With add, it is put
+    in when missing (only for a U1 printer profile). Returns one of
+    'not_u1', 'present', 'added', 'missing' or 'error: ...'."""
+    try:
+        bundle = orca.host.preset_bundle()
+        model = bundle.current_printer_preset().config_value(
+            "printer_model") or ""
+        if "U1" not in str(model):
+            return "not_u1"
+        value = with_send_step(bundle.full_config_value(STEP_KEY))
+        if value is None:
+            return "present"
+        if not add:
+            return "missing"
+        orca.host.preset.process.update(STEP_KEY, value)
+        return "added"
+    except Exception as exc:
+        return "error: %s" % exc
+
+
+def current_profiles():
+    """(printer profile name, process profile name) in use, or None."""
+    try:
+        bundle = orca.host.preset_bundle()
+        return (str(bundle.current_printer_preset().name),
+                str(bundle.prints.selected_preset_name()))
+    except Exception:
+        return None
+
+
+class StepWatch:
+    """Puts the send step into the U1 process profile in use. OrcaSlicer 2.5
+    sends no event when a profile is picked, so it looks every STEP_WATCH_S.
+    It writes only right after the printer or process profile changed, and
+    once per change: a profile edit makes OrcaSlicer drop a slice that is
+    running, so it must not happen while the user slices, nor again and
+    again when the user discarded it. Off when the user switched it off."""
+
+    def __init__(self):
+        self.stop = threading.Event()
+        self.thread = None
+        self.last = ""
+        self.seen = None            # the profiles the step was handled for
+
+    def start(self):
+        if self.thread is not None and self.thread.is_alive():
+            return
+        self.stop.clear()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def tick(self):
+        if not load_settings().get("auto_step"):
+            return
+        now = current_profiles()
+        if now is None or now == self.seen:
+            return
+        self.seen = now
+        self.last = step_status(add=True)
+
+    def _run(self):
+        while not self.stop.wait(STEP_WATCH_S):
+            self.tick()
+
+    def close(self):
+        self.stop.set()
+
+
+_STEP_WATCH = StepWatch()
+
+
+OPTIONS_HTML = r"""<!doctype html>
+<html><head><meta charset="utf-8"><style>
+:root{--bg:#0b0d0e;--card:#0f1213;--fg:#e4e8e9;--mut:#8a9497;--line:#22282b;--acc:#15bdc6;--accfg:#001619;--warn:#ffbb66;--ctl:#2c3437}
+@media (prefers-color-scheme: light){:root{--bg:#eef1f2;--card:#fff;--fg:#161b1d;--mut:#5d676a;--line:#d2d9db;--acc:#08767d;--accfg:#fff;--warn:#b9770e;--ctl:#c2cacd}}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:13px system-ui,sans-serif}
+main{padding:18px}
+h1{font-size:15px;margin:0 0 14px}
+label.opt{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);background:var(--card);border-radius:8px;cursor:pointer}
+label.opt input{display:none}
+.tg{width:30px;height:18px;border-radius:9px;background:var(--ctl);position:relative;flex:none;margin-top:1px}
+.tg::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--fg);transition:left .15s}
+label.opt input:checked + .tg{background:var(--acc)}
+label.opt input:checked + .tg::after{left:14px;background:var(--accfg)}
+.t b{display:block;margin-bottom:3px}
+.t span{color:var(--mut);font-size:12px}
+#st{margin-top:12px;color:var(--mut);font-size:12px;min-height:16px}
+#st.warn{color:var(--warn)}
+.bar{margin-top:16px;text-align:right}
+button{padding:7px 16px;border:1px solid var(--acc);background:var(--acc);color:var(--accfg);font:inherit;font-weight:600;cursor:pointer}
+</style></head><body><main>
+<h1 id="h"></h1>
+<label class="opt"><input type="checkbox" id="auto"><i class="tg"></i><span class="t"><b id="at"></b><span id="ad"></span></span></label>
+<div id="st"></div>
+<div class="bar"><button id="ok"></button></div>
+</main><script>
+const DE = (navigator.language || "").toLowerCase().startsWith("de");
+const T = DE ? {h:"multiACE+ Optionen", at:"Sendeschritt automatisch eintragen", ad:"Bei einem U1-Druckerprofil trägt das Plugin seinen Schritt in das Prozessprofil ein (Others > Slicing Pipeline Plugin). Danach das Prozessprofil einmal speichern.", ok:"Fertig",
+  present:"Der Schritt steht im aktuellen Prozessprofil.", added:"Der Schritt wurde eingetragen. Bitte das Prozessprofil speichern.", missing:"Der Schritt fehlt im aktuellen Prozessprofil.", not_u1:"Das aktuelle Druckerprofil ist keine U1.", error:"Konnte das Profil nicht lesen: "}
+ : {h:"multiACE+ options", at:"Add the send step automatically", ad:"With a U1 printer profile the plugin puts its step into the process profile (Others > Slicing Pipeline Plugin). Save the process profile once afterwards.", ok:"Done",
+  present:"The step is in the current process profile.", added:"The step was added. Please save the process profile.", missing:"The step is missing in the current process profile.", not_u1:"The current printer profile is not a U1.", error:"Could not read the profile: "};
+const $ = id => document.getElementById(id);
+$("h").textContent = T.h; $("at").textContent = T.at; $("ad").textContent = T.ad; $("ok").textContent = T.ok;
+function show(st){ const e = String(st || ""); $("st").className = e === "added" || e === "missing" || e.startsWith("error") ? "warn" : "";
+  $("st").textContent = e.startsWith("error") ? T.error + e.slice(7) : (T[e] || ""); }
+window.orca.onMessage(m => { if (!m || typeof m !== "object") return;
+  if (m.type === "state") { $("auto").checked = !!m.auto_step; show(m.step); } });
+$("auto").onchange = () => window.orca.postMessage({action:"set", auto_step: $("auto").checked});
+$("ok").onclick = () => window.orca.postMessage({action:"close"});
+window.orca.postMessage({action:"ready"});
+</script></body></html>
+"""
+
+
+class OptionsWindow:
+    """The plugin's own options, in a small window of its own."""
+
+    def __init__(self):
+        self.win = None
+
+    def open(self, ui=None):
+        ui = ui or orca.host.ui
+        if self.win is not None:
+            try:
+                if self.win.is_open():
+                    return
+            except Exception:
+                pass
+        save_settings({"seen_options": True})
+        holder = {}
+
+        def state(add=False):
+            st = load_settings()
+            step = step_status(add=add and st["auto_step"])
+            return {"type": "state", "auto_step": st["auto_step"],
+                    "step": step}
+
+        def on_message(msg):
+            if not isinstance(msg, dict):
+                return
+            w = holder.get("win")
+            act = msg.get("action")
+            # profile reads/writes run beside the UI thread
+            if act == "ready":
+                threading.Thread(target=lambda: w.post(state(True)),
+                                 daemon=True).start()
+            elif act == "set":
+                save_settings({"auto_step": bool(msg.get("auto_step"))})
+                threading.Thread(target=lambda: w.post(state(True)),
+                                 daemon=True).start()
+            elif act == "close":
+                try:
+                    w.close()
+                except Exception:
+                    pass
+
+        style = getattr(ui, "WINDOW_MODELESS", None)
+        kw = {} if style is None else {"style": style}
+        holder["win"] = self.win = ui.create_window(
+            html=OPTIONS_HTML, title="multiACE+", width=520, height=320,
+            on_message=on_message, on_close=lambda: None, **kw)
+
+
+_OPTIONS = OptionsWindow()
+
+
+def u1_profiles(current=""):
+    """The U1s OrcaSlicer knows: every printer profile with a printer
+    address, one entry per address (the first profile's name), as
+    [{"base", "name"}]. The current address is always in it."""
+    out, seen = [], set()
+    try:
+        pc = orca.host.preset_bundle().printers
+        for i in range(pc.size()):
+            pr = pc.preset(i)
+            if getattr(pr, "is_default", False):
+                continue
+            base = printer_base(pr.config_value("print_host"))
+            if not base or base in seen:
+                continue
+            seen.add(base)
+            try:
+                name = pr.label(True)
+            except Exception:
+                name = getattr(pr, "name", "") or base
+            out.append({"base": base, "name": str(name or base)})
+    except Exception:
+        out = []
+    if current and current not in seen:
+        out.insert(0, {"base": current, "name": current})
+    return out
 
 
 def _profile_base():
@@ -2141,7 +2437,8 @@ class LiveFeed:
             self.stop.wait(self.PERIOD[want[0]])
 
 
-def run_window(ctx, printer, gcode_path, name, known=None, ui=None):
+def run_window(ctx, printer, gcode_path, name, known=None, ui=None,
+               profiles=None, make_printer=None, processed=False):
     """Show the assignment window and act on it.
 
     Returns ('ok'|'stop'|'skip', text). known: True when the printer has
@@ -2153,10 +2450,31 @@ def run_window(ctx, printer, gcode_path, name, known=None, ui=None):
     thread and does so in the callback of the page's first message."""
     ui = ui or orca.host.ui
     inbox = queue.Queue()
+    # the U1s to choose from (more than one: a choice box in the window);
+    # OrcaSlicer itself only sends to the profile's own address
+    home = printer.base
+    if profiles is None:
+        profiles = u1_profiles(home)
+    allowed = {p["base"] for p in profiles}
+    offline = set()            # U1s that did not answer a switch
+    make_printer = make_printer or Printer
 
     def on_message(msg):
         if isinstance(msg, dict) and msg.get("action") == "ready":
             printer.grant()
+        if isinstance(msg, dict) and msg.get("action") == "printer":
+            # another U1: built and granted here, on the UI thread
+            base = str(msg.get("base") or "")
+            if base not in allowed:
+                return
+            other = make_printer(base)
+            try:
+                other.grant(SWITCH_TIMEOUT)     # on the UI thread: keep it short
+            except TypeError:
+                other.grant()
+            except Exception:
+                pass
+            msg = dict(msg, _printer=other)
         inbox.put(msg)
 
     win = ui.create_window(
@@ -2170,6 +2488,46 @@ def run_window(ctx, printer, gcode_path, name, known=None, ui=None):
     feed = LiveFeed(printer, lambda m: win.post(m))
     pop = PopOut(ui, printer, inbox)
     looking, next_watch = False, 0.0
+    restore = {"pending": bool(processed)}
+
+    def load(pr, thumb=None):
+        """(engine, report, view) for this U1 and the sliced file."""
+        eng = make_engine(pr)
+        if restore["pending"] and eng is not None:
+            # a file multiACE already processed: back to the slicer export,
+            # then planned like any other (without the printer's code, the
+            # printer itself restores the upload)
+            done = eng.restore(gcode_path)
+            if done.startswith("failed"):
+                raise ProcessedRefused("already processed by multiACE ("
+                                       + done[len("failed: "):] + ")")
+            restore["pending"] = False
+        rep = None
+        if eng is not None:
+            try:
+                rep = eng.report(gcode_path, name)
+            except ValueError as e:      # a refusal with a reason
+                raise PrinterError(str(e))
+            except Exception:
+                eng = None
+        if rep is None:
+            rep = pr.preflight(gcode_path, name)
+        v = window_view(pr, eng, rep, gcode_path, thumb)
+        if not v["rows"]:
+            raise PrinterError("the printer found no slicer colours in "
+                               "this file")
+        return eng, rep, mark(v, pr)
+
+    def mark(v, pr):
+        """The choice of U1s for the window (only with more than one)."""
+        if len(profiles) > 1:
+            v["printers"] = [dict(p, on=p["base"] == pr.base,
+                                  offline=p["base"] in offline)
+                             for p in profiles]
+        return v
+
+    def _name_of(base):
+        return next((p["name"] for p in profiles if p["base"] == base), base)
     try:
         while True:
             if ctx.cancelled():
@@ -2188,8 +2546,9 @@ def run_window(ctx, printer, gcode_path, name, known=None, ui=None):
                         if engine.changed(printer):
                             win.post({"type": "recalc"})
                             report = engine.report(gcode_path, name)
-                            fresh = window_view(printer, engine, report,
-                                                gcode_path, view["thumb"])
+                            fresh = mark(window_view(printer, engine, report,
+                                                     gcode_path,
+                                                     view["thumb"]), printer)
                             if fresh["rows"]:
                                 view = fresh
                                 win.post({"type": "view", "view": view,
@@ -2238,25 +2597,43 @@ def run_window(ctx, printer, gcode_path, name, known=None, ui=None):
                         break
                     known = True
                     _last_base["url"] = printer.base
-                    engine = make_engine(printer)
-                    report = None
-                    if engine is not None:
-                        try:
-                            report = engine.report(gcode_path, name)
-                        except ValueError as e:      # a refusal with a reason
-                            raise PrinterError(str(e))
-                        except Exception:
-                            engine = None
-                    if report is None:
-                        report = printer.preflight(gcode_path, name)
-                    view = window_view(printer, engine, report, gcode_path)
-                    if not view["rows"]:
-                        view = None
-                        raise PrinterError("the printer found no slicer "
-                                           "colours in this file")
+                    engine, report, view = load(printer)
+                except ProcessedRefused as e:
+                    outcome = ("skip", str(e))
+                    break
                 except PrinterError as e:
                     win.post({"type": "error", "text": str(e)})
                     continue
+                win.post({"type": "view", "view": view})
+            elif action == "printer" and msg.get("_printer") is not None:
+                # print on another U1: its spools, its plans, the same file
+                other = msg["_printer"]
+                try:
+                    try:
+                        found = other.has_multiace(SWITCH_TIMEOUT)
+                    except TypeError:
+                        found = other.has_multiace()
+                    except PrinterError:
+                        # not answering: marked offline, the old U1 stays
+                        offline.add(other.base)
+                        raise PrinterError(OFFLINE_TEXT % _name_of(other.base))
+                    if not found:
+                        raise PrinterError("no multiACE+ at " + other.base)
+                    offline.discard(other.base)
+                    eng2, rep2, view2 = load(other, view["thumb"]
+                                             if view else None)
+                except PrinterError as e:
+                    if view is not None:
+                        view = mark(view, printer)
+                        win.post({"type": "view", "view": view, "keep": True,
+                                  "force": True})
+                    win.post({"type": "error", "text": str(e)})
+                    continue
+                feed.close()
+                pop.close()
+                printer, engine, report, view = other, eng2, rep2, view2
+                feed = LiveFeed(printer, lambda m: win.post(m))
+                pop = PopOut(ui, printer, inbox)
                 win.post({"type": "view", "view": view})
             elif action in ("cancel", "closed"):
                 break
@@ -2269,8 +2646,9 @@ def run_window(ctx, printer, gcode_path, name, known=None, ui=None):
                     if engine is not None:
                         engine.changed(printer)
                         report = engine.report(gcode_path, name)
-                    view = window_view(printer, engine, report, gcode_path,
-                                       view["thumb"])
+                    view = mark(window_view(printer, engine, report,
+                                            gcode_path, view["thumb"]),
+                                printer)
                     win.post({"type": "view", "view": view, "keep": True,
                               "force": True})
                 except Exception as e:
@@ -2378,6 +2756,16 @@ def run_window(ctx, printer, gcode_path, name, known=None, ui=None):
                     outcome = ("stop", "Not an error. Sending stopped on "
                                "purpose: the file is in the multiACE print "
                                "queue.")
+                elif printer.base != home:
+                    # another U1 than the profile's: send it there ourselves
+                    try:
+                        printer.upload_and_print(gcode_path, name)
+                    except PrinterError as e:
+                        win.post({"type": "error", "text": str(e)})
+                        continue
+                    outcome = ("stop", "Not an error. Sending stopped on "
+                               "purpose: the print was sent to %s."
+                               % printer.base)
                 else:
                     outcome = ("ok", "multiACE: file prepared.")
                 break
@@ -2405,8 +2793,7 @@ def send_step(ctx, make_printer=Printer, ui=None):
     path = os.fspath(ctx.gcode_path) if ctx.gcode_path else ""
     if not path or not os.path.isfile(path):
         return ("skip", "no g-code file")
-    if already_processed(path):
-        return ("skip", "already processed by multiACE")
+    processed = already_processed(path)
     base = printer_base(ctx.config_value("print_host"))
     if not base:
         return ("skip", "no printer address in the profile")
@@ -2420,7 +2807,8 @@ def send_step(ctx, make_printer=Printer, ui=None):
     name = os.path.basename(str(ctx.output_name or "")) or "print.gcode"
     if not name.lower().endswith((".gcode", ".gco", ".g")):
         name += ".gcode"
-    return run_window(ctx, printer, path, name, known=known, ui=ui)
+    return run_window(ctx, printer, path, name, known=known, ui=ui,
+                      make_printer=make_printer, processed=processed)
 
 
 if orca is not None:
@@ -2465,39 +2853,35 @@ if orca is not None:
         _capabilities.append(MultiAcePage)
 
     if hasattr(getattr(orca, "script", None), "ScriptPluginCapabilityBase"):
-        class MultiAceSwitchOn(orca.script.ScriptPluginCapabilityBase):
-            """Adds the send step to the process profile in use, the same
-            as picking it under Others > Slicing Pipeline Plugin."""
+        class MultiAceOptions(orca.script.ScriptPluginCapabilityBase):
+            """Plugins > "multiACE+ - options": the plugin's options window.
+            Loaded with the plugin, it also starts the send-step watch and
+            opens the options once after the first install."""
 
             def get_name(self):
-                return "multiACE+ - switch on for this process"
+                return "multiACE+ - options"
 
-            def execute(self):
-                key = "slicing_pipeline_plugin"
-                try:
-                    value = with_send_step(
-                        orca.host.preset_bundle().full_config_value(key))
-                    if value is None:
-                        text = "multiACE+ is already on for this process."
-                    else:
-                        orca.host.preset.process.update(key, value)
-                        text = ("multiACE+ is on for this process. Save the "
-                                "process profile to keep it.")
-                except Exception as exc:
-                    text = "multiACE+ could not be switched on: %s" % exc
+            def on_load(self):
+                _STEP_WATCH.start()
+                if not load_settings().get("seen_options"):
                     try:
-                        orca.host.ui.message(text, "multiACE+")
+                        _OPTIONS.open()
                     except Exception:
                         pass
+
+            def on_unload(self):
+                _STEP_WATCH.close()
+
+            def execute(self):
+                try:
+                    _OPTIONS.open()
+                except Exception as exc:
+                    text = "multiACE+ options: %s" % exc
                     return orca.ExecutionResult.failure(
                         orca.PluginResult.FatalError, text)
-                try:
-                    orca.host.ui.message(text, "multiACE+")
-                except Exception:
-                    pass
-                return orca.ExecutionResult.success(text)
+                return orca.ExecutionResult.success("multiACE+ options")
 
-        _capabilities.append(MultiAceSwitchOn)
+        _capabilities.append(MultiAceOptions)
 
     @orca.plugin
     class MultiAcePlugin(orca.base):

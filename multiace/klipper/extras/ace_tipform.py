@@ -289,6 +289,12 @@ class AceTipform:
         items = [(opt, config.get(opt))
                  for opt in config.get_prefix_options('') if opt != 'mode']
         self._apply(mode, items)
+        # The firmware's stock pull as table text for the web editor's
+        # Stock button, rendered once at ready from CONTROL_RETRACT_ACTION
+        # (head 0). {} until then or when it cannot be read.
+        self._stock_pull = {}
+        self.printer.register_event_handler('klippy:ready',
+                                            self._read_stock_pull)
         gcode = self.printer.lookup_object('gcode')
         gcode.register_command(
             'ACE_TIPFORM_RELOAD', self.cmd_ACE_TIPFORM_RELOAD,
@@ -505,6 +511,29 @@ class AceTipform:
         return self._lookup(self.bg_prime_speeds, material, vendor, soft,
                             device)
 
+    @staticmethod
+    def _moves_text(moves):
+        def _n(v):
+            return ('%.3f' % v).rstrip('0').rstrip('.')
+        return ', '.join('%s@%s' % (_n(mm), _n(f)) for mm, f in moves)
+
+    def _read_stock_pull(self):
+        """Render the installed firmware's stock pull (normal and soft) for
+        the web editor. A missing macro or an unexpected line leaves that
+        entry out; the web then falls back to the 1.5 sequence."""
+        ace = self.printer.lookup_object('ace', None)
+        fn = getattr(ace, '_stock_pull_moves', None)
+        out = {}
+        if fn is not None:
+            for key, soft in (('normal', False), ('soft', True)):
+                try:
+                    moves, _why = fn(0, soft)
+                except Exception:
+                    moves = None
+                if moves:
+                    out[key] = self._moves_text(moves)
+        self._stock_pull = out
+
     def get_status(self, eventtime):
         # tables = UNION of move-tables and param-only (unloadtemp:/
         # loadtemp:) keys - the web's restart-pending banner compares cfg
@@ -523,6 +552,7 @@ class AceTipform:
             'bg_temps': dict(self.bg_temps),
             'bg_prime_speeds': dict(self.bg_prime_speeds),
             'primes': {k: list(v) for k, v in self.primes.items()},
+            'stock_pull': dict(getattr(self, '_stock_pull', None) or {}),
         }
 
 

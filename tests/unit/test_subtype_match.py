@@ -9,8 +9,8 @@ import pytest
 HERE = os.path.dirname(__file__)
 PP = os.path.join(HERE, '..', '..', 'multiace', 'tools',
                   'post_process_virtual_toolheads.py')
-PLUGIN = os.path.join(HERE, '..', '..', 'multiace', 'web', 'backend',
-                      'orca_plugin', 'multiace_orca.py')
+PLUGIN = os.path.join(HERE, '..', '..', 'orca_hub', 'plugin',
+                      'multiace_orca.py')
 
 
 def _load(name, path):

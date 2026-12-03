@@ -191,8 +191,11 @@ POST /multiace/api/preflight/inbox     (multipart/form-data, field "file")
 The file lands in a one-slot inbox; multiACE's web UI offers it for preflight as
 soon as the printer is free. Nothing prints without the user confirming.
 
-Always send the **original slicer export**. A file multiACE has already
-processed is rejected with **409** - re-processing destroys the tool changes.
+Send the **original slicer export** when you have it. A file multiACE
+processed from 1.99 on (`; multiACE processed: format=15` or newer) carries
+restore marks and is turned back into the export before it is planned again;
+the report then has `"restored": true`. An older processed file, or one that
+was edited since, is rejected with **409**.
 
 Full semantics, status codes and the one-shot delivery rule: see
 `SEND_TO_MULTIACE.md`.
@@ -314,7 +317,23 @@ report = core.build_report(
 
 `build_report` raises `ValueError` with a text for the user when the file
 cannot be used at all, most often because multiACE has already processed
-it. Show the text; do not retry.
+it. Show the text; do not retry. Run `restore_if_processed(pp, path)` first
+to turn a restorable processed file back into the export (see below).
+
+To make your own output restorable, run the rewrite with a restore journal
+and finish it last, after print preferences and eject:
+
+```python
+j = core.restore_journal(pp)            # None on older printer code
+final = core.run_journaled(j, core.rewrite_pipeline, pp, ...)
+# prepend_print_prefs / append_eject through core.run_journaled(j, ...) too
+final = core.finish_restore(j, src_path, final, other_tmp)
+```
+
+The marks are comments, so the printed gcode does not change: an inserted
+line ends in ` ;MA+`, a changed line carries its original as ` ;MA~ <line>`,
+and a trailer line `; multiACE original: sha1=...` holds the checksum the
+restore is verified against.
 
 The report comes in two shapes. Check `head_mode`:
 

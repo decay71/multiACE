@@ -474,6 +474,7 @@
  "tipform": {
   "available": false,
   "mode": null,
+  "stock_pull": {},
   "tables": []
  },
  "tool_map": {},
