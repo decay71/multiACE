@@ -980,6 +980,9 @@ def _parse_state(status: dict) -> dict:
             "available": bool(tf.get("mode")),
             "mode":      tf.get("mode"),
             "tables":    tf.get("tables", []) or [],
+            # firmware stock pull as table text ({normal, soft}); {} on an
+            # older build or when the macro could not be read
+            "stock_pull": tf.get("stock_pull", {}) or {},
         },
         # Send-to-multiACE inbox: a slicer-pushed file waiting for pickup.
         # Local disk stat only - piggybacked here so the UI needs no extra
@@ -1230,6 +1233,15 @@ def _inbox_max_size() -> int:
 # scrambles the swaps). Two markers: format-stamped output (>= PP_FORMAT_VERSION builds)
 # and the plain auto-load comment older builds emitted.
 _INBOX_PROCESSED_MARKERS = (b"; multiACE processed:", b"; multiACE auto-load:")
+# From format 15 on a processed file carries restore marks: the preflight
+# turns it back into the slicer export, so the inbox takes it.
+_INBOX_RESTORABLE_FORMAT = 15
+_INBOX_FORMAT_RE = re.compile(rb"; multiACE processed:\s*format=(\d+)")
+
+
+def _inbox_restorable(head: bytes) -> bool:
+    m = _INBOX_FORMAT_RE.search(head)
+    return bool(m) and int(m.group(1)) >= _INBOX_RESTORABLE_FORMAT
 
 def _inbox_paths():
     return (_INBOX_DIR / "pending.gcode", _INBOX_DIR / "pending.name")
@@ -1562,6 +1574,16 @@ async def preflight(file: UploadFile = File(...)) -> dict:
     pp = _load_post_processor()
     _ensure_swap_cost()
 
+    # A file multiACE already processed is turned back into the slicer
+    # export when it carries restore information, then planned like any
+    # upload. Without it the processed-file refusal below applies.
+    _rip = getattr(preflight_core, "restore_if_processed", None)
+    restored = await asyncio.to_thread(_rip, pp, str(src_path)) \
+        if _rip is not None else "none"
+    if restored != "none":
+        _trace.info("preflight %s: processed upload, restore %s",
+                    safe_name, restored)
+
     with open(src_path, "r", encoding="utf-8", errors="replace") as f:
         (slicer_colors, slicer_types, num_aces, _used, plan_proxy, meta,
          header_text) = preflight_core.parse_meta(pp, f, with_header=True)
@@ -1576,12 +1598,15 @@ async def preflight(file: UploadFile = File(...)) -> dict:
     # preflight_core, shared verbatim with the in-browser Pyodide path - one
     # source of truth, no JS re-port / drift.
     try:
-        return preflight_core.build_report(
+        report = preflight_core.build_report(
             pp, slicer_colors=slicer_colors, slicer_types=slicer_types,
             num_aces=num_aces, plan_proxy=plan_proxy, live_slots=live_slots,
             head_ctx=head_ctx, token=token, filename=safe_name, size=upload_size,
             fuzzy=_PREFLIGHT_FUZZY, meta=meta, header_text=header_text,
             cost_params=_swap_cost_params())
+        if restored == "restored" and isinstance(report, dict):
+            report["restored"] = True
+        return report
     except ValueError as e:
         # e.g. an already-processed file (re-processing scrambles the swaps):
         # a user error with a clear fix, not a server fault.
@@ -1743,8 +1768,15 @@ async def _run_preflight_pipeline(job_id: str, token: str, mode: str,
         # it off the event loop; it ping-pongs tmp_a/tmp_b and returns the final
         # path (the material-availability check + infeasible-plan raises happen
         # inside, surfacing as RuntimeError just like before).
+        # Restore journal: the finished file carries what it takes to turn
+        # it back into the slicer export (soft: None on an older
+        # post-processor, then the file is written without it).
+        _rj = getattr(preflight_core, "restore_journal", None)
+        journal = _rj(pp) if _rj is not None else None
+        _run = (getattr(preflight_core, "run_journaled", None)
+                or (lambda j, fn, *a, **k: fn(*a, **k)))
         final = await asyncio.to_thread(
-            preflight_core.rewrite_pipeline, pp,
+            _run, journal, preflight_core.rewrite_pipeline, pp,
             src_path=str(src), tmp_a=str(tmp_a), tmp_b=str(tmp_b),
             slicer_colors=slicer_colors, slicer_types=slicer_types,
             num_aces=num_aces, live_slots=live_slots, head_ctx=head_ctx,
@@ -1760,8 +1792,8 @@ async def _run_preflight_pipeline(job_id: str, token: str, mode: str,
         if bed_mesh or camera or flow_cal:
             _set_stage(state, "print_prefs", 84.0)
             await asyncio.to_thread(
-                _prepend_print_prefs, str(cur), str(nxt), bed_mesh, camera,
-                flow_cal)
+                _run, journal, _prepend_print_prefs, str(cur), str(nxt),
+                bed_mesh, camera, flow_cal)
             cur, nxt = nxt, cur
 
         ej = preflight_core.eject_slots(eject)
@@ -1769,9 +1801,19 @@ async def _run_preflight_pipeline(job_id: str, token: str, mode: str,
         eject_all = preflight_core.eject_wants_all(eject)
         if ej or unload_after or eject_all:
             await asyncio.to_thread(
-                preflight_core.append_eject, str(cur), str(nxt), ej,
-                unload_after, eject_all)
+                _run, journal, preflight_core.append_eject, str(cur), str(nxt),
+                ej, unload_after, eject_all)
             cur, nxt = nxt, cur
+
+        if journal is not None:
+            done = Path(await asyncio.to_thread(
+                preflight_core.finish_restore, journal, str(src), str(cur),
+                str(nxt)))
+            if done != cur:
+                cur, nxt = done, cur
+            elif getattr(journal, "failed", None):
+                _trace.info("preflight %s: no restore marks (%s)",
+                            job_id, journal.failed)
 
         prefs_line = (_print_prefs_line(bed_mesh, camera, flow_cal)
                       if (bed_mesh or camera or flow_cal) else None)
@@ -2209,7 +2251,7 @@ async def preflight_inbox_put(file: UploadFile = File(...)) -> dict:
                 if not first:
                     first = chunk
                     for marker in _INBOX_PROCESSED_MARKERS:
-                        if marker in first:
+                        if marker in first and not _inbox_restorable(first):
                             raise HTTPException(
                                 status_code=409,
                                 detail=("this file is already multiACE-"

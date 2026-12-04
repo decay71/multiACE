@@ -3837,6 +3837,9 @@ reboot</pre>
               <option value="eject">{{ t('ui.preflight.after_eject') }}</option>
             </select></label>
         </div>
+        <!-- an already processed upload, turned back into the slicer export -->
+        <p v-if="preflight.report.restored" class="muted small">
+          {{ t('ui.preflight.restored_note') }}</p>
         <!-- FOrca banner: shown for every FOrcaSlicer file, also uniform ones -->
         <div v-if="preflight.report.forca" class="forca-banner"
              :class="{mixed: preflight.report.nozzles_mixed}">

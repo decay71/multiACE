@@ -33,7 +33,7 @@ Moonraker and Fluidd).
 |---|---|
 | `200` | `{"ok": true, "name": "...", "size": ...}` - accepted |
 | `400` | invalid file name / wrong extension / empty file |
-| `409` | the file has already been processed by multiACE → **send the original slicer export** |
+| `409` | the file was processed by a multiACE before 1.99 → **send the original slicer export** |
 | `413` | too large (default limit 256 MB; raise it on the printer with `[ace] inbox_max_mb` in ace.cfg, takes effect without a restart) |
 
 ## Semantics
@@ -52,10 +52,12 @@ Moonraker and Fluidd).
 
 ## Rules
 
-1. **Always send the original export**, never a file multiACE has already
-   processed (files carrying `; multiACE processed:` or `; multiACE auto-load:`
-   in the header are rejected with 409 - processing them twice would destroy
-   the colour changes).
+1. **Send the original export.** A file multiACE processed from 1.99 on
+   (`; multiACE processed: format=15` or newer) is accepted: it carries
+   restore marks and the preflight turns it back into the export first.
+   Older processed files (`; multiACE auto-load:` without a format, or a
+   format below 15) are rejected with 409 - processing them twice would
+   destroy the colour changes.
 2. The printer needs a multiACE with inbox support (release 0.99.8b or newer).
    Check up front: `GET /api/preflight/inbox` → 404 means the build is too old.
 3. Show errors to the user - 409 and 413 in particular carry an explanatory

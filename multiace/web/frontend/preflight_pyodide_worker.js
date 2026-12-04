@@ -147,6 +147,7 @@ async function doAnalyze(jobId, file, liveSlots, headCtx, freshCostParams) {
 
   const py = pyodide;
   const mnt = mountJob(jobId, file);
+  py.FS.mkdirTree("/preflight");
   let reportJson;
   try {
     py.globals.set("_src", mnt.path);
@@ -162,6 +163,10 @@ async function doAnalyze(jobId, file, liveSlots, headCtx, freshCostParams) {
     reportJson = py.runPython(`
 _live_slots = json.loads(_live)
 _head_ctx   = json.loads(_hctx)
+_rst = (_core.restore_if_processed(_pp, _src, "/preflight/restored.gcode")
+        if hasattr(_core, "restore_if_processed") else "none")
+if _rst == "restored":
+    _src = "/preflight/restored.gcode"
 _colors, _types, _naces, _used, _plan, _meta, _hdr = _core.parse_meta(
     _pp, _chunk_lines(_src), with_header=True)
 _capture = {}
@@ -173,10 +178,13 @@ _report = _core.build_report(
     header_text=_hdr, cost_params=json.loads(_cost),
     estimate_capture=_capture)
 _captures[_job_id] = _capture
+if _rst == "restored" and isinstance(_report, dict):
+    _report["restored"] = True
 json.dumps(_report)
 `);
     py.runPython("del _plan, _hdr\n");
   } finally {
+    try { py.FS.unlink("/preflight/restored.gcode"); } catch (e) { /* none */ }
     unmountJob(mnt.dir);
   }
   progress(jobId, "done", 100);
@@ -286,9 +294,15 @@ _head_ctx   = json.loads(_hctx)
 _remap_ov   = json.loads(_remap)
 _hassign_ov = json.loads(_hassign)
 _hcopies_ov = json.loads(_hcopies)
+_rst = (_core.restore_if_processed(_pp, _src, "/preflight/restored.gcode")
+        if hasattr(_core, "restore_if_processed") else "none")
+if _rst == "restored":
+    _src = "/preflight/restored.gcode"
 _colors, _types, _naces, _used, _plan, _meta = _core.parse_meta(
     _pp, _chunk_lines(_src))
-_final = _core.rewrite_pipeline(
+_rj = _core.restore_journal(_pp) if hasattr(_core, "restore_journal") else None
+_runj = getattr(_core, "run_journaled", None) or (lambda j, fn, *a, **k: fn(*a, **k))
+_final = _runj(_rj, _core.rewrite_pipeline,
     _pp,
     src_path=_src,
     tmp_a="/preflight/a.gcode", tmp_b="/preflight/b.gcode",
@@ -303,8 +317,8 @@ if _pf["bed_mesh"] or _pf["camera"] or _pf["flow_cal"]:
     _on_stage("print_prefs", 84)
     _other = ("/preflight/b.gcode" if _final == "/preflight/a.gcode"
               else "/preflight/a.gcode")
-    _core.prepend_print_prefs(_final, _other, _pf["bed_mesh"],
-                              _pf["camera"], _pf["flow_cal"])
+    _runj(_rj, _core.prepend_print_prefs, _final, _other, _pf["bed_mesh"],
+          _pf["camera"], _pf["flow_cal"])
     _final = _other
 _ej = _core.eject_slots(json.loads(_eject)) if hasattr(_core, "eject_slots") else []
 _unl = (_core.eject_wants_unload(json.loads(_eject))
@@ -315,10 +329,14 @@ if _ej or _unl or _all:
     _other = ("/preflight/b.gcode" if _final == "/preflight/a.gcode"
               else "/preflight/a.gcode")
     if _unl or _all:
-        _core.append_eject(_final, _other, _ej, _unl, _all)
+        _runj(_rj, _core.append_eject, _final, _other, _ej, _unl, _all)
     else:
-        _core.append_eject(_final, _other, _ej)
+        _runj(_rj, _core.append_eject, _final, _other, _ej)
     _final = _other
+if _rj is not None:
+    _other = ("/preflight/b.gcode" if _final == "/preflight/a.gcode"
+              else "/preflight/a.gcode")
+    _final = _core.finish_restore(_rj, _src, _final, _other)
 _final
 `);
     // Which [ace, slot] pairs the rewritten file swaps in (from its
@@ -328,7 +346,8 @@ _final
       "json.dumps(_core.used_ace_slots_file(_final))"));
     // The stage the pipeline did not end on is dead weight: drop it before
     // the result is copied out.
-    for (const p of ["/preflight/a.gcode", "/preflight/b.gcode"]) {
+    for (const p of ["/preflight/a.gcode", "/preflight/b.gcode",
+                     "/preflight/restored.gcode"]) {
       if (p !== finalPath) { try { py.FS.unlink(p); } catch (e) {} }
     }
     outBlob = memfsToBlob(finalPath);

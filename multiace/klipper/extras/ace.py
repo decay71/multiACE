@@ -34,7 +34,7 @@ from .ace_spool import (SpoolMixin, SPOOLLINK_RESOLVE_METHOD,
                         SPOOLLINK_STARTUP_CHECK_DELAY)
 from .ace_resistance import ResistanceMixin, RESISTANCE_STRIKE_CLEAR_READS
 
-MULTIACE_VERSION = "1.97"
+MULTIACE_VERSION = "1.99-pre"
 # Virtual slicer tools: T4..T31 (stock LOGICAL_EXTRUDER_NUM is 32). T0-T3
 # are the heads as loaded; tool n >= 4 = ACE (n-4)//4, slot (n-4)%4 (the
 # same numbering BMCU-Klipper uses on the U1).
@@ -87,7 +87,7 @@ THREAD_JOIN_TIMEOUT = 0.05
 # external host can detect engine capability. Additive changes do not bump it.
 ACE_API_VERSION = 1
 
-MULTIACE_BUILD_TAG = "2178fff8"
+MULTIACE_BUILD_TAG = "c81e4aba"
 MULTIACE_BUNDLE_SHA1 = "2c74084"
 # The klipper modules OUTSIDE the bundle sha (ace.py and its helpers), the
 # fixed order the banner's core= value hashes them in. Computed on disk at
@@ -12061,7 +12061,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             request={"method": "drying", "params": {"temp": temperature, "fan_speed": 7000, "duration": duration, "auto_roll": self.dry_auto_roll}},
             callback=callback)
 
-    cmd_ACE_STOP_DRYING_help = '[multiACE] Stop ACE Pro dryer. Usage: ACE_STOP_DRYING [ACE=N]'
+    cmd_ACE_STOP_DRYING_help = '[multiACE] Stop drying on an MMU. Usage: ACE_STOP_DRYING [ACE=N]'
 
     def cmd_ACE_STOP_DRYING(self, gcmd):
 
@@ -12523,8 +12523,8 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
     EJECT_GATE_WAIT = 2.5      # s for the gate to report after a step
     EJECT_EXTRA_MM = 300       # cap past the configured load length
     # unit end reasons that mean the strand did not leave and pulling
-    # again moves nothing (ace2k: the end sits in the inlet past the
-    # wheel, e.g. a thick tip)
+    # again moves nothing (ace2k: the end has left the drive wheel but
+    # still sits at the inlet sensor)
     EJECT_STUCK_ENDS = ('unload_incomplete', 'stuck', 'tangled',
                         'motor_stalled')
 
@@ -18302,11 +18302,14 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                                   % self._disp(ace_idx), code=200)
 
     cmd_ACE_TAG_WRITE_help = (
-        '[multiACE] Write an OpenSpool tag: ACE_TAG_WRITE ACE=n SLOT=n '
-        '[MATERIAL= COLOR=RRGGBB BRAND= MINTEMP= MAXTEMP=] [MAX_MM=600] '
-        '[DEBUG=1]. Without the fields, uses the identity of the spool bound '
-        'to that slot. NTAG only (OpenSpool); MIFARE (Bambu/Snapmaker) is '
-        'refused. Idle printer only; rotates + restores the lane.')
+        '[multiACE] Write a tag: ACE_TAG_WRITE ACE=n SLOT=n '
+        '[FORMAT=openspool|anycubic] [UID_SKU=0|1] [SKU=] [SUBTYPE=] '
+        '[WEIGHT=] [MATERIAL= COLOR=RRGGBB BRAND= MINTEMP= MAXTEMP=] '
+        '[MAX_MM=600] [DEBUG=1]. FORMAT defaults to tag_write_format, '
+        'UID_SKU to tag_write_uid_sku (anycubic: card UID as sku). Without '
+        'the fields, uses the identity of the spool bound to that slot. NTAG '
+        'only; MIFARE (Bambu/Snapmaker) is refused. Idle printer only; '
+        'rotates + restores the lane.')
 
     def cmd_ACE_TAG_WRITE(self, gcmd):
         ace_idx = gcmd.get_int('ACE', self._active_device_index,
@@ -19239,8 +19242,17 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
         # non-manual heads ACE).
         if self.head_is_manual(head):
             return False
-        if getattr(self, '_ace_mode', 'multi') == 'head':
+        mode = getattr(self, '_ace_mode', 'multi')
+        if mode == 'head':
             return not self.head_is_feeder(head)
+        if mode == 'normal':
+            # Normal mode = no MMU: every head is a stock side feeder. On an
+            # SSH install the stock modules run then anyway; on a baked or
+            # bind-mounted image our feed module stays in place, and must
+            # read the feed ports instead of MMU gates (HW 2026-11-30: a
+            # fresh image ran the multiACE modules with ace__mode unset ->
+            # normal, every preload failed with no_filament).
+            return False
         return True
 
     def head_ace_for(self, head):
@@ -21032,6 +21044,18 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                 return self._cmd_ACE_LOAD_HEAD_body(gcmd)
         finally:
             self._loading_heads.discard(head)
+
+    def _head_loading(self, head):
+        """True while a load runs for this head (inline or bg load half)."""
+        if head in getattr(self, '_loading_heads', ()):
+            return True
+        try:
+            bg = self.printer.lookup_object('ace_bg_swap', None)
+            if bg is None or not bg.is_busy(head):
+                return False
+            return str(getattr(bg, 'state', {}).get(head, '')).startswith('LD_')
+        except Exception:
+            return False
 
     def _cmd_ACE_LOAD_HEAD_body(self, gcmd):
 
@@ -24768,6 +24792,11 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                             for h in range(4)},
             'head_feeder': {str(h): bool(self.head_feeder.get(h, False))
                             for h in range(4)},
+            # True while a load runs for the head: an inline load
+            # (ACE_LOAD_HEAD, also inside a swap) or the load half of a
+            # background swap. head_source is written at load start, so a
+            # host shows "loading" while this is set, "loaded" after.
+            'head_loading': {str(h): self._head_loading(h) for h in range(4)},
             # Reader-resolved spool id per NON-ACE head (0 = none): the
             # stock feeder reader's card UID, resolved by SpoolLink into a
             # PTC filament_spool_id stamp. The web renders it as the SL

@@ -9,9 +9,9 @@ user guide is the project's `docs/flashing.md`.
 
 | | |
 |---|---|
-| Version | ace2k v0.14.0 |
-| Source | tag `v0.14.0`, commit `a0a8398ccd27d84ef7862d53df6da1cadc436a49`, `firmware/tools/ace2k_flash` |
-| sha256 | `290a47cc677b9000eaf6d7edc5bcefb8947a0659ca71b5367865560dfc91547b` |
+| Version | ace2k v0.17.1 (finds a bootloader at 230400 or 1000000 baud) |
+| Source | tag `v0.17.1`, commit `6bb56ec9b6fc537165dd638bb6ecc0463dd9e92c`, `firmware/tools/ace2k_flash` |
+| sha256 | `9b194003afd1fb97a61719f13f4a545c93c8bcd03e5f6fabd80592cb05c1e466` (= the release's SHA256SUMS) |
 
 The file is byte-reproducible. Rebuild it from a checkout of the tag:
 
