@@ -935,6 +935,8 @@ def _parse_state(status: dict) -> dict:
         # Last feeder-reader code per non-ACE head (card UID hex / M1 SKU
         # int as string) - source of the tag sweep's head loop.
         "head_tag_seen": ace.get("head_tag_seen", {}) or {},
+        # Physical chip UIDs only; head_tag_seen can also be an M1 SKU.
+        "head_tag_uid": ace.get("head_tag_uid", {}) or {},
         "spoolman_url": _spoolman_norm_url(ace.get("spoolman_url", "")),
         "spoolman_auto": bool(ace.get("spoolman_auto", False)),
         # The spool world switch (local|spoolman|spoollink). An older

@@ -102,6 +102,7 @@
     "h3": "10"
   },
   "head_tag_seen": {},
+  "head_tag_uid": {},
   "spoolman_url": "",
   "spoolman_auto": false,
   "spool_mode": "local",

@@ -303,6 +303,7 @@ createApp({
       spools: {},
       spool_binding: {},
       head_tag_seen: {},
+      head_tag_uid: {},
       auto_dry_masters: [],
       tipform: {available: false, mode: null, tables: []},
       calibration: {state: "idle", session_id: 0},
@@ -629,6 +630,8 @@ createApp({
       // Feeder-reader card per non-ACE head; the head picker's Read button
       // judges its result by this field.
       state.head_tag_seen = s.head_tag_seen || {};
+      // Chip UID only. head_tag_seen may contain an M1 SKU, not a card UID.
+      state.head_tag_uid = s.head_tag_uid || {};
       state.devices = Array.isArray(s.devices) ? s.devices : [];
       devNameSettle(state.devices);
       state.units_restart_needed = !!s.units_restart_needed;
@@ -2784,11 +2787,19 @@ createApp({
       smBusy.value = true;
       try {
         const id = await _smAdoptCore(row);
+        await reloadState();
         if (picker.head !== null && picker.head !== undefined) {
-          await spoolMacro("ACE_SPOOL_ASSIGN", {HEAD: picker.head, ID: id});
+          const headUid = (state.head_tag_uid || {})[String(picker.head)] || "";
+          const learn = _askLearnUid(id, headUid);
+          const args = {HEAD: picker.head, ID: id};
+          if (learn !== null) args.LEARN_UID = learn ? 1 : 0;
+          await spoolMacro("ACE_SPOOL_ASSIGN", args);
         } else {
-          await spoolMacro("ACE_SPOOL_ASSIGN",
-                           {ACE: picker.ace, SLOT: picker.slot, ID: id});
+          const readSlot = _pickerSlot();
+          const learn = _askLearnUid(id, readSlot && readSlot.uid);
+          const args = {ACE: picker.ace, SLOT: picker.slot, ID: id};
+          if (learn !== null) args.LEARN_UID = learn ? 1 : 0;
+          await spoolMacro("ACE_SPOOL_ASSIGN", args);
         }
         await reloadState();
         picker.spool = id;
@@ -3082,15 +3093,22 @@ createApp({
       smBusy.value = true;
       try {
         const id = await _smAdoptCore(row);
+        await reloadState();
         if (key.startsWith("h")) {
+          const head = Number(key.slice(1));
+          const headUid = (state.head_tag_uid || {})[String(head)] || "";
+          const learn = _askLearnUid(id, headUid);
+          const args = {HEAD: head, ID: id};
+          if (learn !== null) args.LEARN_UID = learn ? 1 : 0;
           await spoolMacro("ACE_SPOOL_ASSIGN",
-                           {HEAD: Number(key.slice(1)), ID: id});
+                           args);
         } else {
           const [a, sl] = key.split("_").map(Number);
           await spoolMacro("ACE_SPOOL_ASSIGN", {ACE: a, SLOT: sl, ID: id});
         }
         smPick.value = null;
         smPickTarget.value = "";
+        await reloadState();
         smOpen.value = false;
         smQuery.value = "";
         smRows.value = [];
@@ -5935,12 +5953,11 @@ createApp({
       if (!Object.keys(payload).length) return;
       await spoolMacro("ACE_SPOOL_SET", Object.assign({ID: id}, payload));
     }
-    // null = nothing to learn (no UID at the slot, or the spool already
+    // null = nothing to learn (no UID at the reader, or the spool already
     // lists it); true/false = the user's answer.
-    function _askLearnUid(spoolId) {
-      const s = _pickerSlot();
+    function _askLearnUid(spoolId, rawUid) {
       const sp = (state.spools || {})[spoolId];
-      const uid = String((s && s.uid) || "").replace(/[: ]/g, "").toUpperCase();
+      const uid = String(rawUid || "").replace(/[: ]/g, "").toUpperCase();
       if (!uid || !sp) return null;
       const codes = String(sp.sku || "").split(",")
         .map(c => c.trim().replace(/^#/, "").replace(/[: ]/g, "").toUpperCase())
@@ -5976,14 +5993,19 @@ createApp({
       if (picker.head !== null && picker.head !== undefined) {
         // Spool binding travels with the identity here too - the head
         // picker must reach the binding like the slot picker does.
-        // Only sent on a real change, like the slot flow.
+        // Send changed bindings, and repeat the current binding when the
+        // user accepts learning a newly read feeder-head UID.
         const hb = (state.spool_binding || {})[`h${picker.head}`] || "";
-        if ((picker.spool || "") !== hb) {
+        const headUid = (state.head_tag_uid || {})[String(picker.head)] || "";
+        const learn = picker.spool
+          ? _askLearnUid(picker.spool, headUid) : null;
+        if ((picker.spool || "") !== hb || learn !== null) {
+          const args = {HEAD: picker.head};
           if (picker.spool) {
-            enqueue("ACE_SPOOL_ASSIGN", {HEAD: picker.head, ID: picker.spool});
-          } else {
-            enqueue("ACE_SPOOL_ASSIGN", {HEAD: picker.head});
+            args.ID = picker.spool;
+            if (learn !== null) args.LEARN_UID = learn ? 1 : 0;
           }
+          enqueue("ACE_SPOOL_ASSIGN", args);
         }
         if (picker.spool && picker.weight !== "") {
           const sp = (state.spools || {})[picker.spool];
@@ -6015,7 +6037,8 @@ createApp({
           // The assignment can LEARN the slot's read card UID into the
           // spool's code list (and from there into Spoolman's card_uids).
           // Ask first - it is permanent and travels.
-          const learn = _askLearnUid(picker.spool);
+          const readSlot = _pickerSlot();
+          const learn = _askLearnUid(picker.spool, readSlot && readSlot.uid);
           const args = {ACE: aceIdx, SLOT: slotIdx, ID: picker.spool};
           if (learn !== null) args.LEARN_UID = learn ? 1 : 0;
           enqueue("ACE_SPOOL_ASSIGN", args);

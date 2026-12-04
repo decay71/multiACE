@@ -6,8 +6,9 @@ The fleet comes from the H0 harness (tests/units): the real ace.py against
 fake ACE Pro / ACE 2 units on a virtual clock, snapshotted after connect.
 Its get_status() is fed to main._parse_state as Moonraker would. The parsed
 output is frozen in tests/fixtures/web_golden_<fleet>.json; the keys that
-M3b adds (listed in ADDITIVE) are stripped before the compare and asserted
-present separately, so a V1/V2 fleet renders exactly as before.
+M3b adds per ACE are stripped before the compare and asserted present
+separately. New additive state-level fields are also checked separately,
+so a V1/V2 fleet renders exactly as before.
 
 Refreeze only with intent:  UPDATE_WEB_GOLDENS=1 python3 -m pytest tests/unit/test_web_golden.py
 """
@@ -80,6 +81,8 @@ def _fleet_status(name):
 
 def _strip(parsed):
     out = json.loads(json.dumps(parsed, sort_keys=True))
+    # New state-level fields are additive; preserve the original frozen view.
+    out.pop("head_tag_uid", None)
     for a in out.get("aces", []) or []:
         for k in ADDITIVE_ACE:
             a.pop(k, None)
@@ -102,6 +105,7 @@ def test_parsed_view_of_a_v1_v2_fleet_is_frozen(monkeypatch, tmp_path, fleet):
 def test_additive_keys_present_and_caps_drive_a_sensorless_unit(monkeypatch, tmp_path):
     main = _main(monkeypatch, tmp_path)
     parsed = main._parse_state({"ace": _fleet_status("connect_mixed")})
+    assert parsed["head_tag_uid"] == {}
     for a in parsed["aces"]:
         for k in ADDITIVE_ACE:
             assert k in a, k
