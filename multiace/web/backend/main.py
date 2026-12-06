@@ -1768,7 +1768,7 @@ async def _run_preflight_pipeline(job_id: str, token: str, mode: str,
         # it off the event loop; it ping-pongs tmp_a/tmp_b and returns the final
         # path (the material-availability check + infeasible-plan raises happen
         # inside, surfacing as RuntimeError just like before).
-        # Restore journal: the finished file carries what it takes to turn
+        # Restore marks: the finished file carries what it takes to turn
         # it back into the slicer export (soft: None on an older
         # post-processor, then the file is written without it).
         _rj = getattr(preflight_core, "restore_journal", None)

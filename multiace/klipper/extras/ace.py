@@ -87,8 +87,8 @@ THREAD_JOIN_TIMEOUT = 0.05
 # external host can detect engine capability. Additive changes do not bump it.
 ACE_API_VERSION = 1
 
-MULTIACE_BUILD_TAG = "c81e4aba"
-MULTIACE_BUNDLE_SHA1 = "2c74084"
+MULTIACE_BUILD_TAG = "1541df8a"
+MULTIACE_BUNDLE_SHA1 = "3592883"
 # The klipper modules OUTSIDE the bundle sha (ace.py and its helpers), the
 # fixed order the banner's core= value hashes them in. Computed on disk at
 # startup, never stamped: `core=` is the deploy proof the bundle sha does
@@ -819,6 +819,10 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
 
         self.feed_speed = config.getint('feed_speed', 50)
         self.retract_speed = config.getint('retract_speed', 50)
+        # Speed of the short first retract of an unload (the probe
+        # retract, the tip leaving the head). 0 = retract_speed.
+        self.unload_probe_speed = config.getint('unload_probe_speed', 0,
+                                                minval=0)
         self.retract_length = config.getint('retract_length', 100)
         self.eject_pull = config.getint('eject_pull', 50, minval=0,
                                         maxval=200)
@@ -5478,6 +5482,13 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
         if v is not None:
             return v
         return self.retract_speed
+
+    def get_unload_probe_speed(self, ace_idx):
+        """Speed of the short probe retract of an unload: unload_probe_speed
+        when set, else the retract speed of that unit."""
+        if self.unload_probe_speed > 0:
+            return self.unload_probe_speed
+        return self.get_retract_speed(ace_idx)
 
     def _sync_ptc_to_active_ace(self):
         """Push SET_PRINT_FILAMENT_CONFIG for slots 0..3 of the currently
@@ -12527,6 +12538,10 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
     # still sits at the inlet sensor)
     EJECT_STUCK_ENDS = ('unload_incomplete', 'stuck', 'tangled',
                         'motor_stalled')
+    # An end that the unit moved less than this before it stopped at the
+    # inlet sat there already (behind the drive wheel); that is no news for
+    # the console, only for klippy.log.
+    EJECT_QUIET_BELOW_MM = 10
 
     cmd_ACE_EJECT_help = ('Winds a spool out of its MMU slot: ACE_EJECT '
                           'ACE=<n> SLOT=<s> [PULL=<mm>] [FORCE=1]. A head fed '
@@ -12714,8 +12729,10 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             logging.info('[multiACE] eject MMU %d slot %d: gate still '
                          'occupied after %d mm (%s)'
                          % (ace, slot, moved, why or 'no unit report'))
-            key = ('msg.eject_end_at_inlet' if why in self.EJECT_STUCK_ENDS
-                   else 'msg.eject_stuck')
+            at_inlet = why in self.EJECT_STUCK_ENDS
+            if at_inlet and moved < self.EJECT_QUIET_BELOW_MM:
+                return False
+            key = 'msg.eject_end_at_inlet' if at_inlet else 'msg.eject_stuck'
             # Amber: nothing broke, the end only needs a hand.
             self.log_warn(self._t(key, ace=disp_a, slot=disp_s, mm=moved))
             return False

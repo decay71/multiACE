@@ -226,6 +226,9 @@
    "forget_head_cut": [
     "AceBgSwap._load_bookkeeping"
    ],
+   "get_unload_probe_speed": [
+    "AceBgSwap._unload_core"
+   ],
    "head_was_cut": [
     "AceBgSwap._unload_core",
     "AceBgSwap.cmd_ACE_BG_SWAP",
@@ -588,6 +591,9 @@
     "FilamentFeed._do_feed"
    ],
    "get_retract_speed": [
+    "FilamentFeed._do_feed"
+   ],
+   "get_unload_probe_speed": [
     "FilamentFeed._do_feed"
    ],
    "head_ace_for": [
