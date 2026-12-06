@@ -2915,6 +2915,12 @@ class FilamentFeed:
                             _short_retract = min(FEED_UNLOAD_PROBE_RETRACT, _full_retract)
                             _retract_speed = self.ace.get_retract_speed(
                                 self.ace._active_device_index)
+                            _probe_speed = _retract_speed
+                            try:
+                                _probe_speed = self.ace.get_unload_probe_speed(
+                                    self.ace._active_device_index)
+                            except AttributeError:
+                                pass
                             # Filament ran out / broke ABOVE the ACE gate: the
                             # source slot reads EMPTY while the toolhead still
                             # holds filament. The tail is out of the ACE gears,
@@ -3006,7 +3012,7 @@ class FilamentFeed:
                                     self.ace._active_device_index, _ace_slot,
                                     lambda: self.ace._retract(
                                         _ace_slot, _short_retract,
-                                        _retract_speed, head=head_idx))
+                                        _probe_speed, head=head_idx))
                                 self.ace.wait_ace_ready()
                                 self.ace._check_calibration_unload_cancel()
                                 self._unload_dec_log(
@@ -3445,6 +3451,12 @@ class FilamentFeed:
                             _short_retract = min(FEED_UNLOAD_PROBE_RETRACT, _full_retract)
                             _retract_speed = self.ace.get_retract_speed(
                                 self.ace._active_device_index)
+                            _probe_speed = _retract_speed
+                            try:
+                                _probe_speed = self.ace.get_unload_probe_speed(
+                                    self.ace._active_device_index)
+                            except AttributeError:
+                                pass
                             # Filament ran out / broke ABOVE the ACE gate: the
                             # source slot reads EMPTY while the toolhead still
                             # holds filament. The tail is out of the ACE gears,
@@ -3536,7 +3548,7 @@ class FilamentFeed:
                                     self.ace._active_device_index, _ace_slot,
                                     lambda: self.ace._retract(
                                         _ace_slot, _short_retract,
-                                        _retract_speed, head=head_idx))
+                                        _probe_speed, head=head_idx))
                                 self.ace.wait_ace_ready()
                                 self.ace._check_calibration_unload_cancel()
                                 self._unload_dec_log(

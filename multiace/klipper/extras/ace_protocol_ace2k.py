@@ -430,6 +430,8 @@ LOST_EVENT_S = 2.5
 LOST_ENCODER_WAIT_S = 1.5
 DEADLINE_EXTRA_S = 10.0
 STOP_EVENT_WAIT_S = 0.3
+# Summary of the follow stop measurement in klippy.log.
+STOP_STATS_PERIOD_S = 600.0
 FEED_MODES = {'feed': 0, 'retract': 1, 'load': 5, 'follow': 6}
 # Bits of the sensors report's switches word (ace2k lane/sensors.h): insert
 # 0-3, rest 4-7, pushed (taut) 8-11, and the shared pulled reading (a buffer
@@ -933,6 +935,10 @@ class Ace2kLink(object):
         self._tag_rec = [None, None, None, None]   # lane -> last read record
         self._tag_rec_n = 0
         self._tag_reads = {}       # lane -> running read (motion or load)
+        self._busy_logged = {}     # lane -> busy refusals this episode
+        self._stop_wait = {}       # lane -> (seq, time) of a measured stop
+        self._stop_stats = self._new_stop_stats()
+        self._stop_stats_t = None
         # The load an insert starts (connect sets them from the unit's
         # bounds; these are the defaults sent there).
         self._load_park_um = LOAD_PARK_UM
@@ -1703,6 +1709,7 @@ class Ace2kLink(object):
         """One ace2k_feed_start: (seq, 'ok') or (None, refusal name)."""
         if not self.dictionary.has('ace2k_feed_start'):
             return None, 'no_feed_start'
+        self._check_stop_end(lane)
         seq = self._next_seq(lane)
         ans = self._call('ace2k_feed_start', 'ace2k_feed_start_response',
                          lane=lane, mode=mode,
@@ -1718,8 +1725,11 @@ class Ace2kLink(object):
         return None, REFUSAL_NAMES.get(reason, 'reason_%d' % reason)
 
     def _stop_lane(self, lane):
+        """Send ace2k_feed_stop: True once the unit took it, None when it
+        never acknowledged the block (or the image has no stop)."""
         if self.dictionary.has('ace2k_feed_stop'):
-            self._send('ace2k_feed_stop', lane=lane)
+            return self._send('ace2k_feed_stop', lane=lane)
+        return None
 
     def _clear_lane(self, lane, why):
         if self.dictionary.has('ace2k_feed_clear'):
@@ -1753,10 +1763,83 @@ class Ace2kLink(object):
         event, so the lane is idle for the next start."""
         if lane not in self._follow:
             return
-        self._stop_lane(lane)
+        seq = self._follow[lane]
+        t0 = self._now()
+        took = self._stop_lane(lane)
+        self._stop_wait[lane] = (seq, t0)
         self._pump(STOP_EVENT_WAIT_S)
         self._work_events()
+        self._note_stop(lane, took)
         self._follow.pop(lane, None)
+
+    # -- follow stop measurement -------------------------------------------
+    # Every follow stop is measured: did the unit take the stop, and how
+    # long until its end event. One line per deviation (no acknowledgement,
+    # no end event within STOP_EVENT_WAIT_S, an end event that never came),
+    # and a summary every STOP_STATS_PERIOD_S while stops happen.
+
+    def _note_stop(self, lane, took):
+        st = self._stop_stats
+        st['n'] += 1
+        if not took:
+            st['noack'] += 1
+            logging.info(self._lp + 'follow stop on lane %d: the unit did '
+                         'not acknowledge the stop' % lane)
+
+    def _note_stop_end(self, lane, seq, name):
+        """An end event of a follow whose stop is being measured."""
+        wait = self._stop_wait.get(lane)
+        if wait is None or wait[0] != seq:
+            return
+        self._stop_wait.pop(lane, None)
+        lat = self._now() - wait[1]
+        st = self._stop_stats
+        st['lat'].append(lat)
+        if lat > STOP_EVENT_WAIT_S:
+            st['late'] += 1
+            logging.info(self._lp + 'follow stop on lane %d: end event '
+                         '(%s) came %.2f s after the stop, later than the '
+                         '%.1f s wait' % (lane, name, lat, STOP_EVENT_WAIT_S))
+
+    def _check_stop_end(self, lane):
+        """Before a new start on the lane: a measured stop whose end event
+        never came is logged with the lane mode the unit reports."""
+        wait = self._stop_wait.pop(lane, None)
+        if wait is None:
+            return
+        st = self._stop_stats
+        st['missing'] += 1
+        feed = self._feed[1] if self._fresh(self._feed) else None
+        mode = None
+        if feed is not None:
+            m = feed.get('mode', b'')
+            mode = m[lane] if lane < len(m) else None
+        logging.info(self._lp + 'follow stop on lane %d: no end event in '
+                     '%.1f s since the stop, unit reports mode %s'
+                     % (lane, self._now() - wait[1],
+                        MODE_NAMES.get(mode, mode)))
+
+    def _stop_summary(self, now):
+        st = self._stop_stats
+        if self._stop_stats_t is None:
+            self._stop_stats_t = now
+            return
+        if now - self._stop_stats_t < STOP_STATS_PERIOD_S or not st['n']:
+            return
+        lat = sorted(st['lat'])
+        med = lat[len(lat) // 2] if lat else None
+        logging.info(self._lp + 'follow stops %.0f min: %d, end event med '
+                     '%s max %s s, no ack %d, late %d, never %d'
+                     % ((now - self._stop_stats_t) / 60.0, st['n'],
+                        '%.2f' % med if med is not None else '-',
+                        '%.2f' % lat[-1] if lat else '-',
+                        st['noack'], st['late'], st['missing']))
+        self._stop_stats = self._new_stop_stats()
+        self._stop_stats_t = now
+
+    @staticmethod
+    def _new_stop_stats():
+        return {'n': 0, 'noack': 0, 'late': 0, 'missing': 0, 'lat': []}
 
     def _start_piece(self, job):
         piece = min(job['target'] - job['done'], self._move_max_mm())
@@ -1947,6 +2030,8 @@ class Ace2kLink(object):
             # started on an insert (its own seq).
             self._end_tag_read(lane, name, moved)
             return
+        if seq and lane in self._stop_wait:
+            self._note_stop_end(lane, seq, name)
         if self._follow.get(lane) == seq and seq:
             # The follow ended.
             self._follow.pop(lane, None)
@@ -2003,6 +2088,7 @@ class Ace2kLink(object):
         self._work_events()
         now = self._now()
         self._flog_advance(now)
+        self._stop_summary(now)
         fresh = self._fresh(self._feed)
         modes = bytearray(self._feed[1].get('mode', b'')) if fresh else b''
         for lane in list(self._jobs):
@@ -2128,6 +2214,43 @@ class Ace2kLink(object):
                          'held the buffer full for %.0f s - rolling back up '
                          'to %.0f mm' % (lane, RELAX_WATCH_S,
                                          RELAX_WATCH_MM))
+
+    def _note_busy(self, lane, what):
+        """The unit refused a start on a lane with nothing of the host's
+        running there: one line per episode with what the unit reports for
+        the lane (its mode, error, last seq and burst count). The unit
+        refuses busy for a mode that is not idle, a lane move it still
+        counts as running, or its own load's tie-break; a mode of idle in
+        this line means one of the last two."""
+        if lane in self._busy_logged:
+            self._busy_logged[lane] += 1
+            return
+        self._busy_logged[lane] = 1
+        feed = self._feed[1] if self._fresh(self._feed) else None
+        if feed is None:
+            unit = 'no fresh feed report'
+        else:
+            def _b(key):
+                v = feed.get(key, b'')
+                return v[lane] if lane < len(v) else None
+            mode = _b('mode')
+            unit = 'mode %s error %s seq %s' % (
+                MODE_NAMES.get(mode, mode), _b('error'), _b('seq'))
+        bursts = (self._bursts[lane]
+                  if lane < len(getattr(self, '_bursts', []) or []) else None)
+        host = []
+        if lane in self._follow:
+            host.append('follow')
+        if lane in self._tag_reads:
+            host.append('tag read')
+        if lane in self._sessions:
+            host.append('tag session')
+        logging.info(self._lp + '%s on lane %d refused busy with nothing '
+                     'of the host running there - unit: %s, bursts %s, %s, '
+                     'host: %s'
+                     % (what, lane, unit, bursts,
+                        self._lane_buffer_text(lane),
+                        ', '.join(host) or 'none'))
 
     def _lane_report(self):
         """The image takes the lanes in use and the lanes set by hand
@@ -2285,9 +2408,14 @@ class Ace2kLink(object):
             seq, why = self._start_follow(lane)
             if seq is None:
                 if why == 'busy':
+                    self._note_busy(lane, 'follow start')
                     return reply(1, 'FORBIDDEN')
                 self._follow_want.discard(lane)
                 return reply(FAILED, why)
+            n = self._busy_logged.pop(lane, 0)
+            if n:
+                logging.info(self._lp + 'follow start on lane %d accepted '
+                             'after %d busy refusal(s)' % (lane, n))
             return reply(0)
         if lane in self._jobs:
             return reply(1, 'FORBIDDEN')

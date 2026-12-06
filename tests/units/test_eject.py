@@ -59,6 +59,7 @@ def _rig(empty_after=3, head_source=None, unload_ok=True, mode='multi',
         _eject_unmapped_head = M._eject_unmapped_head
         _eject_one = M._eject_one
         EJECT_STUCK_ENDS = M.EJECT_STUCK_ENDS
+        EJECT_QUIET_BELOW_MM = M.EJECT_QUIET_BELOW_MM
         _eject_wait_gate = M._eject_wait_gate
         _eject_pull_steps = M._eject_pull_steps
         _eject_pull_continuous = M._eject_pull_continuous
@@ -242,6 +243,15 @@ def test_continuous_end_stuck_in_inlet_stops_at_once():
     assert a.sent == ['unwind_filament']
     assert a.retracts == []
     assert a.logs[-1] == 'msg.eject_end_at_inlet'
+
+
+def test_end_already_at_inlet_says_nothing_on_the_console():
+    # under 10 mm the end sat behind the wheel before the eject: the slot
+    # stays occupied, klippy.log has it, no amber line
+    A, a = _rig(empty_after=None)
+    _cont(A, a, ends='unload_incomplete', mm=4)
+    assert a._eject_one(None, 0, 1, 50) is False
+    assert 'msg.eject_end_at_inlet' not in a.logs
 
 
 M_GATE_WAIT = 2.5
