@@ -320,8 +320,9 @@ cannot be used at all, most often because multiACE has already processed
 it. Show the text; do not retry. Run `restore_if_processed(pp, path)` first
 to turn a restorable processed file back into the export (see below).
 
-To make your own output restorable, run the rewrite with a restore journal
-and finish it last, after print preferences and eject:
+To make your own output restorable, finish it last, after print preferences
+and eject. `finish_restore` compares the finished file with the export and
+writes the marks; the passes themselves run as they are:
 
 ```python
 j = core.restore_journal(pp)            # None on older printer code
@@ -329,6 +330,9 @@ final = core.run_journaled(j, core.rewrite_pipeline, pp, ...)
 # prepend_print_prefs / append_eject through core.run_journaled(j, ...) too
 final = core.finish_restore(j, src_path, final, other_tmp)
 ```
+
+(`run_journaled` is a plain call now. Keep it: the first 1.99 builds
+recorded the passes through it.)
 
 The marks are comments, so the printed gcode does not change: an inserted
 line ends in ` ;MA+`, a changed line carries its original as ` ;MA~ <line>`,

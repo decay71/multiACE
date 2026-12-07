@@ -3146,9 +3146,14 @@ class AceBgSwap:
                 # -- short (decoder-gated) --
                 _sk = {'v': False}
                 _srep = {}
+                # The short part runs at unload_probe_speed (same knob as
+                # the inline probe retract); older ace.py: unwind_speed.
+                _probe_getter = getattr(ace, 'get_unload_probe_speed', None)
+                probe_speed = (int(_probe_getter(ace_idx)) if _probe_getter
+                               else unwind_speed)
                 def _do_short(_o=_sk, _r=_srep):
                     _o['v'] = self._ace_unwind(ace, ace_idx, slot, short,
-                                               unwind_speed, wait=True,
+                                               probe_speed, wait=True,
                                                retries=4, report=_r)
                 _sps = ace._retract_with_decoder_span(ace_idx, slot, _do_short)
                 self._bg_dec_log(ace, head, slot, 'bg-short', short, _sps)

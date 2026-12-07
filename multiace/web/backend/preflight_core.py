@@ -1822,6 +1822,81 @@ def check_plan_loaded(assignment, copies, slicer_types, live_slots, feeders):
             "first: " + "; ".join(bad))
 
 
+def _not_worse(a, b):
+    """a's value is not above b's; a missing value on either side counts
+    as no difference."""
+    if a is None or b is None:
+        return True
+    return a <= b + 1e-9
+
+
+def _loaded_as_proposal(pp, loadout, assignment, copies, slicer_colors,
+                        events, estimate_ctx, flush_matrix):
+    """The plan as loaded, in the shape of a proposal plan (mapping rows with
+    head / ace / slot), or None when it does not cover every colour."""
+    if not loadout.get("feasible"):
+        return None
+    mapping = []
+    for t in sorted(slicer_colors.keys()):
+        e = assignment.get(t)
+        if not e or e.get("kind") not in ("ace", "pin"):
+            return None
+        mapping.append({"t": t, "kind": e["kind"], "head": e.get("head"),
+                        "ace": e.get("ace"), "slot": e.get("slot"),
+                        "tier": e.get("tier")})
+    for t, lst in (copies or {}).items():
+        for e in lst:
+            mapping.append({"t": t, "kind": "ace", "head": e.get("head"),
+                            "ace": e.get("ace"), "slot": e.get("slot"),
+                            "tier": "copy"})
+    _kind_rank = {"pin": 0, "ace": 1}
+    mapping.sort(key=lambda m: (
+        _kind_rank.get(m.get("kind"), 2),
+        m.get("ace") if m.get("ace") is not None else 99,
+        m.get("slot") if m.get("slot") is not None else 99,
+        m.get("head") if m.get("head") is not None else 99,
+        m.get("t", 0)))
+    out = {"feasible": True, "swaps": loadout.get("swaps"),
+           "mapping": mapping}
+    if loadout.get("bg") is not None:
+        out["bg"] = loadout["bg"]
+    fc_fn = getattr(pp, "head_mode_flush_cost", None)
+    if flush_matrix is not None and fc_fn is not None:
+        try:
+            fc = fc_fn(events, assignment, flush_matrix)
+            if fc is not None:
+                out["flush_g"] = round(fc * 1.24 / 1000.0, 1)
+        except Exception:
+            pass
+    attach_estimate(estimate_ctx, out, events, assignment, copies)
+    return out
+
+
+def prefer_loaded_on_tie(plans, loaded, keys=("optimize", "layer", "color")):
+    """A proposal over all slots that gains nothing over the spools as
+    loaded (swaps, time and, for the colour plan, purge) is replaced by the
+    plan as loaded: no spool to move. Without this a tie picks any equally
+    good layout and asks the user to re-stick spools for nothing. Layer
+    only takes it when the loaded spools need no swap at all (the loaded
+    plan may swap mid-layer)."""
+    if not loaded:
+        return
+    for key in keys:
+        free = plans.get(key)
+        if not isinstance(free, dict) or not free.get("feasible"):
+            continue
+        if key == "layer" and loaded.get("swaps"):
+            continue
+        if not _not_worse(loaded.get("swaps"), free.get("swaps")):
+            continue
+        if not _not_worse((loaded.get("estimate") or {}).get("total_s"),
+                          (free.get("estimate") or {}).get("total_s")):
+            continue
+        if not _not_worse(loaded.get("flush_g"), free.get("flush_g")):
+            continue
+        plans[key] = loaded
+
+
 def _head_proposal_plan(pp, events, slicer_colors, feeder_heads, ace_heads,
                         ace_num_of_head, num_slots, layer_sets,
                         event_times=None, bg_heads=None,
@@ -2038,6 +2113,12 @@ def head_mode_preview(pp, token, safe_name, upload_size, slicer_colors,
             ace_num_of_head, num_slots, None, event_times=event_times,
             bg_heads=bg_heads, flush_matrix=flush_matrix, objective="color",
             **_rp)
+
+    _loaded = _loaded_as_proposal(
+        pp, plans["loadout"], assignment, copies, slicer_colors, events,
+        estimate_ctx, flush_matrix)
+    prefer_loaded_on_tie(plans, _loaded)
+    prefer_loaded_on_tie(plans_reorder, _loaded)
 
     if estimate_capture is not None:
         estimate_capture.update(ctx=estimate_ctx, events=events,
@@ -2269,6 +2350,7 @@ def build_report(pp, *, slicer_colors, slicer_types, num_aces, plan_proxy,
                 estimate_ctx=estimate_ctx, live_slots=live_slots,
                 skip_heads={m["head"] for m in manual_head_list(head_ctx)})
     return out
+
 
 
 # --------------------------------------------------------------------------- #
@@ -2754,28 +2836,12 @@ def eject_wants_all(raw) -> bool:
                for x in (raw or []))
 
 
-# The post-processor whose restore journal the stream copies below write
-# through (set by rewrite_pipeline / restore_journal). The journal itself is
-# per thread inside the post-processor, so this is only the module handle.
-_PP_FOR_JOURNAL = None
-
-
-def _jio(src, out):
-    """(src, out) wrapped by the post-processor's restore journal when one
-    runs in this thread, else unchanged."""
-    fn = getattr(_PP_FOR_JOURNAL, "_journal_io", None)
-    return fn(src, out) if fn is not None else (src, out)
-
-
 def restore_journal(pp):
-    """A restore journal for one preflight run, or None on a post-processor
-    without one (the file is then written without restore marks)."""
-    global _PP_FOR_JOURNAL
+    """The object that writes the restore marks of one preflight run, or
+    None on a post-processor without them (the file is then written
+    without restore marks)."""
     cls = getattr(pp, "RestoreJournal", None)
-    if cls is None:
-        return None
-    _PP_FOR_JOURNAL = pp
-    return cls()
+    return cls() if cls is not None else None
 
 
 def run_journaled(journal, fn, *args, **kwargs):
@@ -2846,7 +2912,6 @@ def append_eject(in_path: str, out_path: str, slots,
     last = "\n"
     with open(in_path, "r", encoding="utf-8", errors="replace") as src, \
             open(out_path, "w", encoding="utf-8", errors="replace") as out:
-        src, out = _jio(src, out)
         for line in src:
             if not done and _EXEC_END_RE.match(line):
                 out.writelines(block)
@@ -2877,7 +2942,6 @@ def prepend_print_prefs(in_path: str, out_path: str,
             ins_idx, block = flow_cal_block(src)
     with open(out_path, "w", encoding="utf-8", errors="replace") as out, \
             open(in_path, "r", encoding="utf-8", errors="replace") as src:
-        src, out = _jio(src, out)
         out.write("; multiACE preflight: print preferences\n")
         out.write(PRINT_PREFS_MARK
                   + print_prefs_args(bed_mesh, camera, flow_cal) + "\n")
