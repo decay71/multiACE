@@ -10527,6 +10527,11 @@ createApp({
       });
       return `<ul class="reprint-loadout">${items.join("")}</ul>`;
     }
+    // The name a job was sent under, without the queue's staging folder and
+    // its twelve-hex prefix.
+    function plainJobName(filename) {
+      return String(filename || "").split("/").pop().replace(/^[0-9a-f]{12}_/, "");
+    }
     function reprintJob(row) {
       if (!row || !row.filename || history.reprinting) return;
       confirm({
@@ -10535,10 +10540,35 @@ createApp({
                  `<p>${escapeHtml(t("ui.history.reprint_msg"))}</p>` +
                  reprintLoadoutHtml(row) +
                  `<p class="muted small">${escapeHtml(t("ui.history.reprint_note"))}</p>` +
+                 `<p class="muted small">${escapeHtml(t("ui.history.reopen_note"))}</p>` +
                  `<p>${escapeHtml(t("ui.history.reprint_confirm_q"))}</p>`,
         okLabel: t("ui.history.reprint_ok"),
         onOk: () => doReprint(row),
+        altLabel: t("ui.history.reopen"),
+        onAlt: () => reopenHistoryJob(row),
       });
+    }
+    // Reprint as it is, or reopen the job's file in the preflight, to assign
+    // the colours again against what is loaded now. A file multiACE processed
+    // carries what it takes to turn it back into the slicer export, which the
+    // preflight does on open; one that cannot be restored is refused there
+    // with its own message. Printing from there is a new print: the old one
+    // stays in the History.
+    async function reopenHistoryJob(row) {
+      if (!row || !row.filename || preflight.open) return;
+      history.error = "";
+      try {
+        const url = "/server/files/gcodes/" +
+          String(row.filename).split("/").map(encodeURIComponent).join("/");
+        const r = await fetch(url);
+        if (!r.ok) throw new Error(t("ui.history.reopen_failed"));
+        const file = new File([await r.blob()], plainJobName(row.filename),
+                              {type: "text/plain"});
+        preflight.replaces = "";
+        await _runPreflight(file);
+      } catch (e) {
+        history.error = e.message || String(e);
+      }
     }
     // Column header "i" button: a banner next to the header. Click toggles
     // it (hover tooltips do not exist on touch); a click elsewhere, Escape or
