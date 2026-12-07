@@ -3066,11 +3066,13 @@ reboot</pre>
                         :disabled="isPrinting || firmwareWorking || state.units_restart_needed || state.locate_busy" @click="locateUnit(dev)">{{ t('ui.config.dev_locate') }}</button>
                 <button v-if="candidate && (!dev || dev.present || acefwActiveCandidate === candidate)" class="device-update"
                         :aria-expanded="acefwActiveCandidate === candidate"
-                        :disabled="firmwareWorking"
+                        :disabled="firmwareWorking || (candidate.disabled && acefwActiveCandidate !== candidate)"
                         @click="toggleDeviceFirmware(candidate)">{{ t(acefwActiveCandidate === candidate
                           ? 'ui.config.dev_close_fw' : 'ui.config.dev_update_fw') }}</button>
               </div>
             </div>
+            <p v-if="candidate?.disabled" class="muted small">{{ t(candidate.shared
+              ? 'ui.config.acefw_chained_hint' : 'ui.config.acefw_chain_on_hint') }}</p>
             <section v-if="acefwProgressRow && acefwProgressRow.dev === dev && acefwProgressRow.candidate === candidate" class="acefw-progress"
                      :class="{'acefw-progress-complete': acefwStatusComplete, 'acefw-progress-error': acefwStatusBad}"
                      aria-labelledby="acefw-progress-title">
@@ -3218,18 +3220,34 @@ reboot</pre>
         <p class="muted small">{{ t('ui.config.drivers_hint') }}</p>
         <table class="devices-table drivers-table">
           <tbody>
-            <tr v-for="drv in state.driver_switches" :key="drv.name"
-                :class="{'dev-absent': !drv.enabled}">
-              <td>
-                <label class="drv-switch">
-                  <input type="checkbox" :checked="drv.enabled"
-                         :disabled="isPrinting || acefw.ace !== '' || driverOnlyActive(drv)"
-                         @change="driverToggle(drv, $event)">
-                  {{ drv.label }}
-                </label>
-              </td>
-              <td class="muted small">{{ driverNote(drv) }}</td>
-            </tr>
+            <template v-for="drv in state.driver_switches" :key="drv.name">
+              <tr :class="{'dev-absent': !drv.enabled}">
+                <td>
+                  <label class="drv-switch">
+                    <input type="checkbox" :checked="drv.enabled"
+                           :disabled="isPrinting || acefw.ace !== '' || driverOnlyActive(drv)"
+                           @change="driverToggle(drv, $event)">
+                    {{ drv.label }}
+                  </label>
+                </td>
+                <td class="muted small">{{ driverNote(drv) }}</td>
+              </tr>
+              <!-- ACE 2 daisy chain: an option of the ACE 2 driver, nested
+                   under its row (greyed out with it). -->
+              <tr v-if="drv.name === 'ace_v2' && state.chain_switch"
+                  class="drv-sub"
+                  :class="{'dev-absent': !state.chain_switch.enabled || !drv.enabled}">
+                <td style="padding-left: 2em">
+                  <label class="drv-switch">
+                    <input type="checkbox" :checked="state.chain_switch.enabled"
+                           :disabled="isPrinting || acefw.ace !== '' || chainBlocked()"
+                           @change="chainToggle($event)">
+                    {{ t('ui.config.chain_label') }}
+                  </label>
+                </td>
+                <td class="muted small">{{ chainNote() }}</td>
+              </tr>
+            </template>
           </tbody>
         </table>
         <p v-if="driversRestartNeeded && !state.units_restart_needed" class="restart-hint">
