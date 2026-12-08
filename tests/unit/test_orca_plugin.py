@@ -1303,7 +1303,8 @@ class TestSendPrefsOnThePrinter:
             "after_print": "eject"})
         assert p.send_prefs() == {"bed_mesh": True, "camera": False,
                                   "flow_cal": False, "after_print": "eject",
-                                  "keep_locked": True}
+                                  "keep_locked": True,
+                                  "enclosure": {"mode": "auto", "exhaust": 60, "inner": 0}}
         # no after-print choice shown: the stored one stays
         plugin.remember_send_prefs(p, view, {"prefs": {"flow_cal": True}})
         got = p.send_prefs()
@@ -1671,3 +1672,113 @@ def test_switch_to_an_offline_u1(pf, job):
     last = {x["base"]: x for x in views[-1]["printers"]}
     assert last["http://u2/multiace"]["offline"] is True
     assert last["http://u1/multiace"]["on"] is True
+
+
+class TestEnclosureFans:
+    """Enclosure fans per print: the choice travels in the print body; the
+    local engine stamps it like the printer, an older core skips it."""
+
+    REPORT = {"token": "t", "slicer_colors": [
+        {"t": 0, "hex": "#fff", "material": "PLA"}],
+        "live_slots": [{"ace": 0, "slot": 0, "material": "PLA",
+                        "color": "#fff"}],
+        "plans": {"slicer": {"mapping": [
+            {"t": 0, "slot": {"ace": 0, "slot": 0}}]}}}
+
+    def test_print_body(self):
+        view = plugin.build_view(self.REPORT)
+
+        def body(enc):
+            return plugin.print_body(self.REPORT, view, {"0": "slot-0-0"},
+                                     enclosure=enc)
+        assert body({"mode": "custom", "exhaust": 64, "inner": 101}
+                    )["enclosure"] == {"mode": "custom", "exhaust": 64,
+                                       "inner": 100}
+        assert body({"mode": "off"})["enclosure"] == {
+            "mode": "off", "exhaust": 60, "inner": 0}
+        assert body({"mode": "auto"})["enclosure"]["mode"] == "auto"
+        assert "enclosure" not in body(None)
+        assert "enclosure" not in body({"mode": "turbo"})
+
+    @staticmethod
+    def _send(c, job, enc, monkeypatch=None, strip=False, pysrc=True):
+        if strip:
+            orig = plugin.make_engine
+
+            def make(pr):
+                eng = orig(pr)
+                for name in ("apply_enclosure",):
+                    if eng is not None and hasattr(eng.core, name):
+                        delattr(eng.core, name)
+                return eng
+            monkeypatch.setattr(plugin, "make_engine", make)
+        p = Counting(c, pysrc=pysrc)
+        extra = {} if enc is None else {"enclosure": enc}
+        kind, text = plugin.send_step(
+            Ctx(job), make_printer=lambda b: p,
+            ui=FakeUi([lambda m: _pick_all(m, **extra)]))
+        assert kind == "ok", text
+        return p, job.read_text()
+
+    def test_local_custom(self, pf, job):
+        _, c, _ = pf
+        p, txt = self._send(c, job, {"mode": "custom", "exhaust": 70,
+                                     "inner": 30})
+        assert p.starts == 0
+        assert txt.count("ACE_ENCLOSURE_FANS EXHAUST=70 INNER=30") == 1
+
+    def test_local_off(self, pf, job):
+        _, c, _ = pf
+        _, txt = self._send(c, job, {"mode": "off", "exhaust": 70,
+                                     "inner": 30})
+        assert "ACE_ENCLOSURE_FANS EXHAUST=0 INNER=0" in txt
+
+    def test_local_auto_or_missing_leaves_the_file(self, pf, job, tmp_path):
+        _, c, _ = pf
+        other = tmp_path / "copy" / job.name
+        other.parent.mkdir()
+        other.write_bytes(job.read_bytes())
+        _, a = self._send(c, job, {"mode": "auto"})
+        _, b = self._send(c, other, None)
+        assert "ACE_ENCLOSURE_FANS" not in a and a == b
+
+    def test_older_core_skips_quietly(self, pf, job, monkeypatch):
+        _, c, _ = pf
+        _, txt = self._send(c, job, {"mode": "custom", "exhaust": 70,
+                                     "inner": 30}, monkeypatch, strip=True)
+        assert "ACE_ENCLOSURE_FANS" not in txt
+        assert plugin.PROCESSED_MARKER.decode() in txt
+
+    def test_printer_side_rewrite_gets_the_field(self, pf, job):
+        _, c, _ = pf
+        p, txt = self._send(c, job, {"mode": "custom", "exhaust": 50,
+                                     "inner": 10}, pysrc=False)
+        assert p.starts == 1
+        assert "ACE_ENCLOSURE_FANS EXHAUST=50 INNER=10" in txt
+
+    def test_remembered_on_the_printer(self, monkeypatch, tmp_path):
+        from fastapi.testclient import TestClient
+        from .test_mock_mode import _load_main
+        monkeypatch.setenv("MULTIACE_SEND_PREFS_FILE",
+                           str(tmp_path / "sp.json"))
+        main = _load_main(monkeypatch, tmp_path, mock=False)
+        p = ClientPrinter(TestClient(main.app))
+        view = {"send_prefs": p.send_prefs()}
+        plugin.remember_send_prefs(p, view, {"prefs": {}, "enclosure": {
+            "mode": "custom", "exhaust": 40, "inner": 20}})
+        assert p.send_prefs()["enclosure"] == {"mode": "custom",
+                                               "exhaust": 40, "inner": 20}
+        plugin.remember_send_prefs(p, view, {"prefs": {}})
+        assert p.send_prefs()["enclosure"]["exhaust"] == 40
+
+    def test_older_backend_gets_no_enclosure(self):
+        sent = []
+
+        class P:
+            def save_send_prefs(self, d):
+                sent.append(d)
+        plugin.remember_send_prefs(P(), {"send_prefs": {"after_print":
+                                                        "none"}},
+                                   {"prefs": {}, "enclosure": {
+                                       "mode": "off"}})
+        assert "enclosure" not in sent[0]

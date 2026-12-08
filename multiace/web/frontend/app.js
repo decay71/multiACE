@@ -7362,6 +7362,11 @@ createApp({
       // The plans keep eject-locked spools where they are (send-prefs
       // keep_locked, default on; the printer reads it into head_ctx).
       keepLocked: true,
+      // Enclosure fans for this print: "auto" leaves the slicer's mode,
+      // "off" or "custom" (exhaust/inner in percent) replace it.
+      // Remembered on the printer (/api/send-prefs).
+      enclosure: {mode: "auto", exhaust: 60, inner: 0},
+      enclosureOpen: false,
       // Printer settings the send window offers (/api/orca/options):
       // options = the printer's values when the dialog opened, want = what
       // the dialog shows; the difference is applied when the print starts.
@@ -7407,6 +7412,11 @@ createApp({
           preflight.afterPrint = ["none", "unload", "eject"].includes(p.after_print)
             ? p.after_print : "none";
           preflight.keepLocked = p.keep_locked !== false;
+          const enc = p.enclosure || {};
+          preflight.enclosure = {
+            mode: ["auto", "custom", "off"].includes(enc.mode) ? enc.mode : "auto",
+            exhaust: Number.isFinite(enc.exhaust) ? enc.exhaust : 60,
+            inner: Number.isFinite(enc.inner) ? enc.inner : 0};
         }
       } catch (_) {}
       try {
@@ -7421,15 +7431,24 @@ createApp({
       _sendPrefsLoaded = true;
     }
     watch(() => [preflight.bedMesh, preflight.camera, preflight.flowCal,
-                 preflight.afterPrint], () => {
+                 preflight.afterPrint, preflight.enclosure.mode,
+                 preflight.enclosure.exhaust, preflight.enclosure.inner], () => {
       if (!_sendPrefsLoaded) return;
       fetch(`${API}/send-prefs`, {
         method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({bed_mesh: !!preflight.bedMesh,
                               camera: !!preflight.camera,
                               flow_cal: !!preflight.flowCal,
-                              after_print: preflight.afterPrint})}).catch(() => {});
+                              after_print: preflight.afterPrint,
+                              enclosure: enclosureChoice()})}).catch(() => {});
     });
+    // The enclosure choice as the print request carries it.
+    function enclosureChoice() {
+      const e = preflight.enclosure || {};
+      return {mode: e.mode || "auto",
+              exhaust: Math.round(Number(e.exhaust) || 0),
+              inner: Math.round(Number(e.inner) || 0)};
+    }
     // "Don't move locked spools": stored on the printer, then the plans are
     // computed again (the planner reads it from head_ctx).
     async function setKeepLocked(on) {
@@ -9571,6 +9590,7 @@ createApp({
         // The worker writes the print-preference marker (and moves the flow
         // calibration) with the same preflight_core pass the printer uses.
         payload.eject = ejectList();
+        payload.enclosure = enclosureChoice();
         payload.printPrefs = {bedMesh: !!preflight.bedMesh,
                               camera: !!preflight.camera,
                               flowCal: !!preflight.flowCal};
@@ -9672,7 +9692,7 @@ createApp({
         const body = {token: rep.token, mode,
                       bed_mesh: !!preflight.bedMesh, camera: !!preflight.camera,
                       flow_cal: !!preflight.flowCal, queue: !!queue,
-                      eject: ejectList()};
+                      eject: ejectList(), enclosure: enclosureChoice()};
         if (queue) {
           Object.assign(body, queueSnapshot(mode, headPlan));
           if (preflight.replaces) body.replaces = preflight.replaces;

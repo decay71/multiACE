@@ -876,6 +876,11 @@ class FilamentFeed:
             return
 
         if detected:
+            if self._ace_feed_owns_port(channel):
+                logging.info("[feed] channel[%d]: port sensor sees filament during an MMU "
+                             "feed on head %d - stock preload skipped",
+                             channel, self.filament_ch[channel])
+                return
             if self.channel_state[channel] == FEED_STA_PRELOAD_PREPARE:
                 self._set_light_state(channel, FEED_STA_PRELOAD_PREPARE)
                 return
@@ -888,6 +893,22 @@ class FilamentFeed:
                 self._set_light_state(channel, FEED_STA_WAIT_INSERT)
             self.reactor.register_async_callback(
                 (lambda et, c=self._do_feed, ch=channel, action=FEED_ACT_REMOVE_FILAMENT: c(ch, action)))
+
+    def _ace_feed_owns_port(self, channel):
+        # True while an MMU load or unload runs on an MMU-driven head of this
+        # channel. Filament routed through the side feeder trips its port
+        # sensor; a stock preload queued then would run after our load and
+        # fail on the filament we just loaded. Feeder and manual heads keep
+        # the stock behaviour.
+        if self.ace is None or self.channel_active != channel:
+            return False
+        uses_ace = getattr(self.ace, 'head_uses_ace', None)
+        if uses_ace is None:
+            return False
+        try:
+            return bool(uses_ace(self.filament_ch[channel]))
+        except Exception:
+            return False
 
     def _check_homing_xy(self):
         curtime = self.reactor.monotonic()

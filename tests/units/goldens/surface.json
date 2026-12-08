@@ -727,6 +727,7 @@
     "FilamentFeed._do_feed"
    ],
    "head_uses_ace": [
+    "FilamentFeed._ace_feed_owns_port",
     "FilamentFeed._localized_feed_head"
    ],
    "lean_flush": [

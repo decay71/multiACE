@@ -1739,7 +1739,8 @@ async def _run_preflight_pipeline(job_id: str, token: str, mode: str,
                                   deliver: str = "print",
                                   head_scope: str = "all",
                                   eject: list | None = None,
-                                  queue_need: dict | None = None) -> None:
+                                  queue_need: dict | None = None,
+                                  enclosure: dict | None = None) -> None:
     state = _PREFLIGHT_JOBS[job_id]
     pp = _load_post_processor()
     src = _PREFLIGHT_DIR / (token + ".gcode")
@@ -1813,6 +1814,14 @@ async def _run_preflight_pipeline(job_id: str, token: str, mode: str,
             await asyncio.to_thread(
                 _run, journal, _prepend_print_prefs, str(cur), str(nxt),
                 bed_mesh, camera, flow_cal)
+            cur, nxt = nxt, cur
+
+        _enc = getattr(preflight_core, "enclosure_choice", lambda r: None)(
+            enclosure)
+        if _enc is not None:
+            await asyncio.to_thread(
+                _run, journal, preflight_core.apply_enclosure, str(cur),
+                str(nxt), _enc[0], _enc[1])
             cur, nxt = nxt, cur
 
         ej = preflight_core.eject_slots(eject)
@@ -1927,6 +1936,10 @@ class _PreflightPrint(BaseModel):
     # one ACE_UNLOAD_ALL_HEADS (the spools stay in the MMUs); or ["all"] =
     # one ACE_EJECT_ALL (skips locked slots, parallel on an ace2k).
     eject: list | None = None
+    # Enclosure fans for this print: {"mode": "auto"|"custom"|"off",
+    # "exhaust": 0-100, "inner": 0-100}. None or auto leaves the slicer's
+    # SET_PURIFIER_MODE as it is.
+    enclosure: dict | None = None
     # Optional explicit slicer-T -> synthetic-T remap (ace*4+slot), set by the
     # web when the user manually reassigns slots in the slicer plan. When given
     # for mode=="slicer" the pipeline uses it verbatim instead of re-running the
@@ -2010,7 +2023,7 @@ async def preflight_print(req: _PreflightPrint) -> dict:
         _queue_snapshot(req.estimate, req.swaps) if req.queue else None,
         req.replaces if req.queue else None, req.deliver,
         preflight_core.plan_scope(req.head_scope), req.eject,
-        _queue_need(req.need) if req.queue else None))
+        _queue_need(req.need) if req.queue else None, req.enclosure))
     return {"job_id": job_id, "filename": safe_name, "mode": req.mode,
             "deliver": req.deliver}
 
@@ -3350,9 +3363,25 @@ SEND_PREFS_FILE = os.environ.get(
     os.path.join(_CFG_EXT_DIR, "multiace", "send_prefs.json"),
 )
 _AFTER_PRINT = ("none", "unload", "eject")
+_ENCLOSURE_MODES = ("auto", "custom", "off")
+_ENCLOSURE_DEFAULT = {"mode": "auto", "exhaust": 60, "inner": 0}
 _SEND_PREFS_DEFAULT = {"bed_mesh": False, "camera": False,
                        "flow_cal": False, "after_print": "none",
-                       "keep_locked": True}
+                       "keep_locked": True,
+                       "enclosure": dict(_ENCLOSURE_DEFAULT)}
+
+
+def _enclosure_clean(d) -> dict:
+    out = dict(_ENCLOSURE_DEFAULT)
+    if isinstance(d, dict):
+        if d.get("mode") in _ENCLOSURE_MODES:
+            out["mode"] = d["mode"]
+        for k in ("exhaust", "inner"):
+            try:
+                out[k] = max(0, min(100, int(round(float(d[k])))))
+            except (KeyError, TypeError, ValueError):
+                pass
+    return out
 
 
 def _send_prefs_clean(d) -> dict:
@@ -3363,6 +3392,9 @@ def _send_prefs_clean(d) -> dict:
                 out[k] = bool(d[k])
         if d.get("after_print") in _AFTER_PRINT:
             out["after_print"] = d["after_print"]
+        out["enclosure"] = _enclosure_clean(d.get("enclosure"))
+    else:
+        out["enclosure"] = _enclosure_clean(None)
     return out
 
 
@@ -3381,6 +3413,7 @@ class _SendPrefs(BaseModel):
     flow_cal:    bool | None = None
     after_print: str | None = None
     keep_locked: bool | None = None
+    enclosure:   dict | None = None
 
 
 @app.get("/api/send-prefs")
@@ -3396,8 +3429,12 @@ async def send_prefs_set(req: _SendPrefs) -> dict:
         raise HTTPException(422, "after_print must be none, unload or eject")
     cur = _send_prefs_load()
     for k, v in req.model_dump().items():
-        if v is not None:
-            cur[k] = v
+        if v is None:
+            continue
+        if k == "enclosure" and isinstance(v, dict):
+            # Partial update: a body with only "mode" keeps the sliders.
+            v = dict(cur.get("enclosure") or {}, **v)
+        cur[k] = v
     cur = _send_prefs_clean(cur)
     p = Path(SEND_PREFS_FILE)
     try:

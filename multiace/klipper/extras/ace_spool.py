@@ -47,6 +47,7 @@ SPOOLLINK_RESOLVE_METHOD = 'spoollink_resolve_spool'
 SPOOLLINK_STARTUP_CHECK_DELAY = 5.0
 SPOOLLINK_RESEND_S = 5.0
 SPOOLLINK_SEND_MAX = 3
+SPOOLLINK_SEED_S = 2.0
 
 
 class SpoolMixin:
@@ -228,6 +229,54 @@ class SpoolMixin:
                          'both rungs (falling back to normal push): %s'
                          % (self._raw(head), e))
             return False
+
+    def _spoollink_seed_tick(self):
+        """Hand a bound spool to SpoolLink when nothing else did. The
+        resolver call otherwise only rides on our own identity push, so a
+        head whose identity already matches never sends it: after a
+        restart, or when the slot was bound after the load. Per head, at
+        most every SPOOLLINK_SEED_S: a loaded MMU head sends when its
+        filament_spool_id differs from the bound spool; a feeder or manual
+        head only while no reader set an id. Once sent, the head has a
+        _spoollink_sent entry and _spoollink_verify takes over."""
+        if not self._spoollink_active():
+            return
+        try:
+            now = self.reactor.monotonic()
+            if now - float(getattr(self, '_spoollink_seed_ts', 0.)) \
+                    < SPOOLLINK_SEED_S:
+                return
+            self._spoollink_seed_ts = now
+            tried = getattr(self, '_spoollink_seed_tried', None)
+            if tried is None:
+                tried = self._spoollink_seed_tried = {}
+            for head in range(4):
+                if self._spoollink_sent.get(head) is not None:
+                    tried.pop(head, None)
+                    continue
+                smid = self._spoollink_smid_for(head)
+                if smid <= 0:
+                    tried.pop(head, None)
+                    continue
+                cur = self._ptc_spool_id_for(head)
+                if cur == smid:
+                    tried.pop(head, None)
+                    continue
+                if self.head_uses_ace(head):
+                    src = self._head_source.get(head)
+                    if not src or src.get('load_failed'):
+                        continue
+                    if self._feed_op_running(head):
+                        continue
+                elif cur > 0:
+                    continue
+                if tried.get(head) == smid:
+                    continue
+                tried[head] = smid
+                self._spoollink_send(head, smid, 'seed')
+        except Exception:
+            logging.info('[multiACE] [spoollink] seed tick failed',
+                         exc_info=True)
 
     def _spoollink_verify(self, head):
         """Heal-loop hook for a managed head: the resolver call is

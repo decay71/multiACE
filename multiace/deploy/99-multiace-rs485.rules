@@ -1,6 +1,10 @@
 # multiACE: let Klipper (user lava) open USB-RS485 dongles that drive an
 # MMU (CFS Nano on a CH340, ACE 2 on a generic adapter). Without it the
-# tty is root:dialout 0660 and lava is not in dialout. The rule matches
-# every CH340, so it keeps root:dialout access: a host without a lava user
-# (generic Klipper, CH340 mainboard) stays at its usual root:dialout 0660.
+# tty is root:dialout 0660 and lava is not in dialout. The rules match
+# every adapter with these chips, so they keep root:dialout access: a host
+# without a lava user (generic Klipper, CH340 mainboard) stays at its usual
+# root:dialout 0660.
+# CH340 / CH341, one port
 SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", OWNER="lava", GROUP="dialout", MODE="0660"
+# CH9104, four ports
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d5", OWNER="lava", GROUP="dialout", MODE="0660"

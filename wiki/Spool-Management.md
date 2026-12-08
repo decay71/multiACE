@@ -33,7 +33,7 @@ A tag-carrying spool binds to its table entry automatically in one of two ways.
 
 ![The filament editor for a slot](images/ui/spool-add.png)
 
-**By card UID.** Every tag has a unique chip ID, whether it is a Bambu, Snapmaker, Anycubic, OpenSpool or blank tag. When you assign a spool with an unknown chip by hand, multiACE+ offers to remember the UID, so the spool binds itself next time. One tag code can belong to only one spool. A tag without any readable code has to be assigned by hand each time.
+**By card UID.** Every tag has a unique chip ID, whether it is a Bambu, Snapmaker, Anycubic, OpenSpool or blank tag. When you assign a spool with an unknown chip by hand, multiACE+ offers to remember the UID, so the spool binds itself next time. This also works on a head with a stock side feeder: the UID its reader sees is offered when you assign the spool to that head (from 1.99 on). One tag code can belong to only one spool. A tag without any readable code has to be assigned by hand each time.
 
 ## Reading and writing tags
 

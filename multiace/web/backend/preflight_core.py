@@ -2924,6 +2924,89 @@ def append_eject(in_path: str, out_path: str, slots,
             out.writelines(block)
 
 
+ENCLOSURE_CMD = "ACE_ENCLOSURE_FANS"
+_PURIFIER_MODE_RE = re.compile(r"^\s*SET_PURIFIER_MODE\b(.*)$", re.IGNORECASE)
+_PURIFIER_MODE_ARG_RE = re.compile(r"\bMODE\s*=\s*(\d+)", re.IGNORECASE)
+_PRINT_START_RE = re.compile(r"^\s*PRINT_START\b", re.IGNORECASE)
+
+
+def enclosure_choice(raw):
+    """(exhaust %, recirculation %) a print request asks for, or None for
+    auto (the slicer's enclosure mode stays as it is). raw is
+    {"mode": "auto"|"custom"|"off", "exhaust": 0-100, "inner": 0-100};
+    off is (0, 0). Anything unreadable counts as auto."""
+    if not isinstance(raw, dict):
+        return None
+    mode = str(raw.get("mode") or "auto").strip().lower()
+    if mode == "off":
+        return (0, 0)
+    if mode != "custom":
+        return None
+
+    def _pct(v):
+        try:
+            return max(0, min(100, int(round(float(v)))))
+        except (TypeError, ValueError):
+            return 0
+    return (_pct(raw.get("exhaust")), _pct(raw.get("inner")))
+
+
+def _purifier_mode_set(line):
+    """True for a SET_PURIFIER_MODE line that switches a mode on (MODE
+    other than 0); MODE=0 lines turn the fans off and stay."""
+    m = _PURIFIER_MODE_RE.match(line)
+    if not m:
+        return False
+    a = _PURIFIER_MODE_ARG_RE.search(m.group(1))
+    return a is not None and int(a.group(1)) != 0
+
+
+def apply_enclosure(in_path: str, out_path: str, exhaust: int,
+                    inner: int) -> None:
+    """Stream-copy in_path to out_path with the enclosure fans fixed for
+    the print: the first SET_PURIFIER_MODE that switches a mode on becomes
+    one ACE_ENCLOSURE_FANS line, further ones are commented out. Without
+    such a line the command goes before PRINT_START, else before the first
+    command of the file. ACE_ENCLOSURE_FANS sets the purifier to idle and
+    runs both fans at the given speed; the end macro turns them off."""
+    cmd = "%s EXHAUST=%d INNER=%d\n" % (ENCLOSURE_CMD, int(exhaust), int(inner))
+    found = False
+    ins_idx = None
+    first_cmd = None
+    with open(in_path, "r", encoding="utf-8", errors="replace") as src:
+        for i, line in enumerate(src):
+            if _purifier_mode_set(line):
+                found = True
+                break
+            if ins_idx is None and _PRINT_START_RE.match(line):
+                ins_idx = i
+            if first_cmd is None:
+                s = line.strip()
+                if s and not s.startswith(";"):
+                    first_cmd = i
+    if ins_idx is None:
+        ins_idx = first_cmd
+    done = False
+    with open(in_path, "r", encoding="utf-8", errors="replace") as src, \
+            open(out_path, "w", encoding="utf-8", errors="replace") as out:
+        i = -1
+        for i, line in enumerate(src):
+            if found and _purifier_mode_set(line):
+                out.write("; multiACE enclosure fans: " + line.lstrip())
+                if not done:
+                    out.write(cmd)
+                    done = True
+                continue
+            if not found and not done and ins_idx is not None and i == ins_idx:
+                out.write("; multiACE enclosure fans\n")
+                out.write(cmd)
+                done = True
+            out.write(line)
+        if not done:
+            out.write("; multiACE enclosure fans\n")
+            out.write(cmd)
+
+
 def prepend_print_prefs(in_path: str, out_path: str,
                          bed_mesh: bool = False, camera: bool = False,
                          flow_cal: bool = False) -> None:

@@ -2615,3 +2615,14 @@ body:has(.panel) .overlay .dialog {
 .pf-ej-locked { font-size: .8em; opacity: .75; margin-left: .3em; }
 .pf-sens { font-size: .75em; padding: 0 .35em; margin-left: .3em; line-height: 1.4; }
 .pf-options label { display: inline-flex; align-items: center; gap: .25em; }
+.pf-enclosure { margin: .2rem 0 .6rem 0; font-size: .85rem; color: var(--muted); }
+.pf-enc-head { background: transparent; border: none; padding: 0; cursor: pointer;
+               color: var(--fg); font: inherit; display: inline-flex; gap: .35rem;
+               align-items: baseline; }
+.pf-enc-caret { display: inline-block; width: .9em; }
+.pf-enc-body { margin: .3rem 0 0 1.25rem; }
+.pf-enc-modes { margin: .2rem 0 .4rem 0; }
+.pf-enc-slider { display: grid; grid-template-columns: minmax(8rem, auto) 1fr 3.2rem;
+                 align-items: center; gap: .6rem; margin: .25rem 0; max-width: 28rem; }
+.pf-enc-slider input { accent-color: var(--accent); width: 100%; }
+.pf-enc-slider b { text-align: right; color: var(--fg); font-weight: 600; }

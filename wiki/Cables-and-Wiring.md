@@ -19,7 +19,7 @@ An ACE 2 Pro also needs firmware 1.1.31 or newer. You can flash it from the web 
 
 ### Connecting more than one unit
 
-ACE Pro units can be daisy-chained with the cables they come with, so one adapter serves the whole chain. ACE 2 Pro units cannot be chained. Each one needs its own adapter cable, and all of them go into a USB hub on the printer.
+ACE Pro units can be daisy-chained with the cables they come with, so one adapter serves the whole chain. ACE 2 Pro units normally get one adapter cable each, and all of them go into a USB hub on the printer.
 
 ```
 ACE Pro (daisy chain)                 ACE 2 Pro (USB hub)
@@ -28,6 +28,8 @@ U1 USB ── MMU 1 ── MMU 2 ── MMU 3     U1 USB ── [ USB hub ]
                                                  │   │   │
                                               MMU 1 MMU 2 MMU 3
 ```
+
+From multiACE+ 1.99 on, several ACE 2 Pro units can also share one adapter cable. Connect them unit to unit through their chain ports, then switch on **ACE 2 daisy chain** in Config → Devices and restart the firmware. Each unit in the chain keeps its own place, MMU 1 to 4, and a unit that loses power comes back by itself while the others keep running. A chained unit cannot be flashed; connect it alone on its cable for that. The switch is off by default, and it can't be switched off while a cable still carries more than one unit.
 
 ### Building the adapter yourself
 
@@ -43,7 +45,7 @@ You need a USB-A cable with screw or solder terminals and a 2×2 Molex Micro-Fit
    |---|---|---|
    | 1 | D− | D− |
    | 2 | D+ | D+ |
-   | 3 | — | **never connect** (this would be VCC) |
+   | 3 | - | **never connect** (this would be VCC) |
    | 4 | GND | GND (−) |
 
    The pin numbers are as seen in the picture, with the latch on top: pins 2 and 1 in the top row from left to right, pins 4 and 3 in the bottom row.

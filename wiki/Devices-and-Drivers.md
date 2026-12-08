@@ -33,6 +33,10 @@ A driver that is off doesn't probe or connect anything. Switch off the drivers y
 
 At least one driver must stay on. You can't switch a driver off while a head still holds filament from one of its units. Driver changes take effect at the next firmware restart.
 
+## ACE 2 daisy chain
+
+Right under the AceV2 driver sits the switch **ACE 2 daisy chain (several units on one cable)**, new in 1.99 and off by default. With it on, the AceV2 driver talks to every ACE 2 Pro on a cable by its own address, so several units can share one adapter cable (see [Cables and wiring](Cables-and-Wiring.md#connecting-more-than-one-unit)). It needs the AceV2 driver and takes effect at the next firmware restart. It can't be switched while printing, and not off while a cable still carries more than one unit. The places work as usual: each chained unit keeps its own place, and a unit that loses power comes back by itself while the others stay connected. A chained unit gets no flash button.
+
 ## Ports multiACE+ should leave alone
 
 If another USB serial device is connected, such as a camera board or a second controller, multiACE+ may probe it at startup. To keep it away, list its path under `exclude_ports` in `[ace]`, for example `/dev/serial/by-id/usb-foo`. The printer's own `[mcu]` ports are always excluded.

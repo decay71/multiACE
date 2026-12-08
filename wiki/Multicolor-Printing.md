@@ -24,6 +24,8 @@ There are four ways to turn a slicer file into a print that uses more filaments 
 
 The needed spools don't have to be loaded beforehand. The preflight loads them at print start, several heads at once where it can.
 
+A file the preflight has already processed can be uploaded again (files from 1.99 on). The preflight turns it back into the slicer export and plans it fresh, for example after you changed the loaded spools. Older processed files are refused; upload the original slicer export instead.
+
 ### What the preflight shows
 
 ![The G-code preflight, with the loadout, the slicer colours and the plan options](images/ui/preflight.png)
@@ -31,6 +33,8 @@ The needed spools don't have to be loaded beforehand. The preflight loads them a
 The estimate shows the print time and number of swaps. It learns from the swaps your printer actually performs, so it gets more accurate over time. A swap timeline shows where in the print each swap happens. In the **Printer** section you assign materials, just as in the slicer.
 
 Below that are the print options. These include **Bed mesh**, the timelapse camera, and **Skip bed leveling, flow calibration & timelapse** for quick test prints. You also choose what happens after the print: *Unload* unloads the heads and leaves the spools in the MMUs. *Eject* also winds every spool out, except slots locked against eject. Pressure advance can be set by hand, or [PA sync](Spool-Management.md#pressure-advance-per-spool) applies each spool's stored value.
+
+**Enclosure fans** (new in 1.99) is a collapsible section below the print options. *Auto* keeps the enclosure mode from the slicer profile. *Off* keeps both enclosure fans off. *Custom* shows two sliders, exhaust and recirculation, and both fans run at that speed for the whole print. The fans turn off when the print ends. It needs an attached enclosure; without one the setting is skipped and the console says so. The choice is remembered on the printer, so the web preflight and the Orca plugin start from the same values.
 
 ### Optimize layout and loadout
 
@@ -56,7 +60,7 @@ A file sliced with the *stock* profile and sent straight to the printer isn't en
 
 ## Orca plugin
 
-The [multiACE+ plugin](https://cloud.orcaslicer.com/app/plugins/plugin-hub/3a9455df-8d2c-45a1-b95b-e3fa7e2d85f8) for OrcaSlicer runs the preflight inside Orca. It shows what is loaded on the printer and offers plans: as loaded, optimised, by layer or by colour. It previews the result in the colours of your real spools and warns when a spool would run short. Then it sends the file. Install it from the Orca plugin hub, or with **Open plugin page** under Config → Settings → **OrcaSlicer plugin**. It needs multiACE+ 1.94 or newer.
+The [multiACE+ plugin](https://cloud.orcaslicer.com/app/plugins/plugin-hub/3a9455df-8d2c-45a1-b95b-e3fa7e2d85f8) for OrcaSlicer runs the preflight inside Orca. It shows what is loaded on the printer and offers plans: as loaded, optimised, by layer or by colour. It previews the result in the colours of your real spools and warns when a spool would run short. Then it sends the file. The send window has the same print options as the web preflight, including the enclosure fans, and it can send to another U1. Install it from the Orca plugin hub, or with **Open plugin page** under Config → Settings → **OrcaSlicer plugin**. It needs multiACE+ 1.94 or newer; the enclosure fans need 1.99.
 
 [FOrca Slicer](https://github.com/jiyang1018/FOrcaSlicer), a community fork of Orca, also works. Upload its files through the preflight, or send them directly.
 

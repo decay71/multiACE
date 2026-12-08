@@ -36,6 +36,42 @@ Send a sliced file from OrcaSlicer straight to the printer and assign it in the 
 
 
 
+> [!NOTE]
+> **A personal note.** 1.99 is the pre-release for the last release this year: on December 12, 1.99 becomes **2.0.0**. Until then I'll still do small changes and hotfixes. From December 12 to the end of the year I'm on Christmas holiday, so there is no support from me until next year.
+
+## What's new in 1.99
+
+Thanks to everyone who joined in for this release. **[amgresset](https://github.com/amgresset)** (Tony Gresset) built the ACE 2 daisy chain, and **[rishatgaliulin-stack](https://github.com/rishatgaliulin-stack)** tested it with four units on two cables. **[stefanodangelo](https://github.com/stefanodangelo)** extended the Print Hub and wrote the new wiki, **[Tareku99](https://github.com/Tareku99)** taught the feeder heads to learn tag UIDs, and **[atikturk](https://github.com/atikturk)** translated the whole web UI into Turkish.
+
+### ACE 2 daisy chain (opt-in) *(by amgresset)*
+Several ACE 2 Pro units on one cable: connect them chain port to chain port and switch on *Daisy chain* in the Devices tab. Every unit keeps its own place, and a unit that is power-cycled comes back on its own while the others keep running. Flashing is not offered for a chained unit; connect it on its own cable for that.
+
+### Enclosure fans per print *(by decay71)*
+The preflight and the Orca plugin have a new section for the enclosure fans: *Auto* keeps the mode from the slicer profile, *Off* keeps both fans off, *Custom* runs the exhaust and the recirculation fan at the speed you set, for the whole print. The fans turn off when the print ends.
+
+### Print Hub and queue *(by stefanodangelo)*
+- Reopen a queued file, or a print from the History, in the preflight and plan it again.
+- Before a queued print starts, multiACE asks first and warns when a spool will not last.
+- Type exact values into the Control sliders.
+
+### Orca plugin *(by decay71)*
+- Print on another U1 from the send window.
+- Options window; the send step is added to the U1 process profiles automatically.
+
+### Processed files can be planned again *(by decay71)*
+A file multiACE has processed (from 1.99 on) carries what it takes to turn it back into the slicer export. Load it again in the web preflight or the Orca plugin and it is restored and planned fresh, for example after you changed the loaded spools. The first version of this made the preflight take almost twice as long; now it costs only a few percent (on a 14.6 MB file 2.05 s instead of 2.0 s for a multi plan, 1.75 s instead of 1.6 s in head mode with background swaps).
+
+### Wiki *(by stefanodangelo)*
+The [multiACE+ wiki](https://github.com/decay71/multiACE/wiki) is a step-by-step guide: a quickstart, then chapters from hardware and installation to background swaps, tip forming and troubleshooting, and a reference for settings, G-code and integrations.
+
+### Also
+- Feeder heads learn the UID of a tag their reader sees. *(by Tareku99)*
+- Turkish web UI. *(by atikturk)*
+- Preflight: upload speed and time left in the progress bar, background swaps of the loaded plan rated live. *(by stefanodangelo)*
+- A plan that gains nothing keeps the loaded spools, and `unload_probe_speed` gives a gentler first pull when unloading. *(by decay71)*
+- Fixes for reconnects on RESUME, normal mode with side feeders, SpoolLink spool ids after a restart, long Bowden paths in the calibration and eject messages. *(by decay71)*
+- udev rule for the CH9104 four-port USB-RS485 adapter *(by decay71)*, ace2k flasher 0.17.1 *(by tobecwb)*.
+
 ## What's new in 1.97
 
 ### multiACE+ plugin for OrcaSlicer (1.94 feature enhanced)
@@ -72,6 +108,9 @@ The ACE firmware flash in the Devices tab is simpler now: each unit flashes from
 - ace2k images 0.16.0 and 0.17.0-alpha.1 and stock ACE 2 firmware 1.1.34 in the flash list.
 - Installer: the include is placed at the end of printer.cfg, never after the SAVE_CONFIG block.
 - Resistance detection learns a baseline per lane, so machines with high readings no longer pause on every swap.
+
+<details>
+<summary>Earlier releases (1.91, 1.27b, 1.10b)</summary>
 
 ## What's new in multiACE+ 1.91 
 
@@ -124,9 +163,6 @@ New in this release: multiACE measures the length of every filament path from th
 - Flash the ace2k firmware from the Devices tab, with the flasher by tobecwb.
 
 **Also:** one simple purge slider, a power loss with a missing MMU now pauses instead of cancelling, restart buttons wherever a restart is needed, stock firmware 2.1.0 checked.
-
-<details>
-<summary>Earlier releases (1.27b, 1.10b)</summary>
 
 ## What's new in multiACE 1.27b 
 
@@ -240,7 +276,7 @@ A full real-time control panel for your MMUs. https://printer-ip/multiace/
 - **Live dashboard** with a wiring overlay that shows which slot is feeding which toolhead
 - **Editable command queue** - pause, drop pending load / unload / swap jobs before they run
 - **Saveable filament loadouts** - snapshot the current spool configuration and re-apply it on the next print with a single click
-- Dryer settings per MMU, slot picker, and a multi-language UI (English, German, Chinese)
+- Dryer settings per MMU, slot picker, and a multi-language UI (English, German, Chinese, Turkish)
 
 See it in action: https://youtu.be/9uLE1uydWmo
 
@@ -346,7 +382,7 @@ Each unit connects to the Snapmaker U1 via USB (data only - each unit has its ow
 
 ACE Pro v1: Supports daisy-chaining.
 
-ACE Pro v2: Does not support daisy-chaining. Each unit must connect directly to a dedicated USB Hub. Each ACE Pro 2 requires the supplied K3 Cable paired with an RS485-to-USB adapter. Refer to the [Cable Guide](https://postapocalyptic-diy.com/ace-pro-1-2-cable-guide/) for complete wiring details.
+ACE Pro v2: Each unit connects directly to a dedicated USB Hub. Each ACE Pro 2 requires the supplied K3 Cable paired with an RS485-to-USB adapter. Refer to the [Cable Guide](https://postapocalyptic-diy.com/ace-pro-1-2-cable-guide/) for complete wiring details. Since 1.99 several ACE 2 Pro units can also share one cable, chain port to chain port (opt-in: *Daisy chain* in the Devices tab).
 
 ACE Pro (daisy chain)
 ```
@@ -627,11 +663,14 @@ All content is reviewed by humans before inclusion.
 
 
 - **cuschie.c** - the [U1 filament cutter](https://forum.snapmaker.com/t/u1-filament-cutter-toolhead-integrated-mechanical-filament-cutter-for-mmus/44592), a mechanical cutter in the toolhead, and the testing of the cutter support.
-- **[stefanodangelo](https://github.com/stefanodangelo)** - Print Hub (control, history, favorites, queue), estimates and swap timeline, 3D preview and thumbnails, notifications, shorter background swaps, test harness and CI.
+- **[stefanodangelo](https://github.com/stefanodangelo)** - Print Hub (control, history, favorites, queue, reopen in the preflight), estimates and swap timeline, 3D preview and thumbnails, notifications, shorter background swaps, the wiki, test harness and CI.
 - **[docx-tech](https://github.com/docx-tech)** - arrival hold for background swaps, dock purge setting, lean flush, no needless cool-down on the same head, long test runs and benchmarks, USB section of this README.
 - **[tobecwb](https://github.com/tobecwb/ace2k)** - the ace2k firmware and its flasher.
 - **[physicsG](https://github.com/physicsG)** - Bowden path calibration, multiACE support in his HelixScreen fork.
-- **[Tareku99](https://github.com/Tareku99)** - paxx Extended Firmware package, macro groups in Fluidd and Mainsail, generic USB adapters.
+- **[Tareku99](https://github.com/Tareku99)** - paxx Extended Firmware package, macro groups in Fluidd and Mainsail, generic USB adapters, tag UIDs from the feeder heads.
+- **[amgresset](https://github.com/amgresset)** (Tony Gresset) - ACE 2 daisy chain: several ACE 2 Pro units on one cable.
+- **[rishatgaliulin-stack](https://github.com/rishatgaliulin-stack)** - testing the ACE 2 daisy chain with four units.
+- **[atikturk](https://github.com/atikturk)** - Turkish translation of the web UI.
 - **[Simon-CR](https://github.com/Simon-CR)** - ACE2-Open community firmware (reading and writing tags), other Klipper printers, connection watchdog.
 - **[Godless50](https://github.com/Godless50)** - ACE Pro community firmware and flashing from the web UI, tag reading on the ACE Pro, external humidity for auto-dry.
 - **[hfoi589](https://github.com/hfoi589)** - feed-assist re-arm that checks the real slot state, and the first browser-side preflight.

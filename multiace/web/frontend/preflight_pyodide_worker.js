@@ -276,6 +276,7 @@ async function doRewrite(jobId, msg) {
     bed_mesh: !!prefs.bedMesh, camera: !!prefs.camera,
     flow_cal: !!prefs.flowCal}));
   py.globals.set("_eject", JSON.stringify(msg.eject || []));
+  py.globals.set("_enclosure", JSON.stringify(msg.enclosure || null));
 
   // Bridge the streaming-stage progress out to the main thread. set_stage maps
   // a coarse (stage, percent); the fine per-file callbacks stay no-ops for now
@@ -319,6 +320,13 @@ if _pf["bed_mesh"] or _pf["camera"] or _pf["flow_cal"]:
               else "/preflight/a.gcode")
     _runj(_rj, _core.prepend_print_prefs, _final, _other, _pf["bed_mesh"],
           _pf["camera"], _pf["flow_cal"])
+    _final = _other
+_enc = (_core.enclosure_choice(json.loads(_enclosure))
+        if hasattr(_core, "enclosure_choice") else None)
+if _enc is not None:
+    _other = ("/preflight/b.gcode" if _final == "/preflight/a.gcode"
+              else "/preflight/a.gcode")
+    _runj(_rj, _core.apply_enclosure, _final, _other, _enc[0], _enc[1])
     _final = _other
 _ej = _core.eject_slots(json.loads(_eject)) if hasattr(_core, "eject_slots") else []
 _unl = (_core.eject_wants_unload(json.loads(_eject))
