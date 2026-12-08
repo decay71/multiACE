@@ -10,6 +10,12 @@
 
 [![Guides & Downloads](visitbutton.png)](https://postapocalyptic-diy.com/multiace/)
 
+
+> [!NOTE]
+> **A personal note.** 1.99 is the pre-release for the last release this year: on December 12, 1.99 becomes **2.0.0**. Until then I'll still do small changes and hotfixes. From December 12 to the end of the year I'm on Christmas holiday, so there is no support from me until next year.
+
+
+
 ## 🏆 Tier 1 winner in the Snapmaker Innovation Fund
 
 multiACE won Tier 1 in the Hardware Mod category of the Snapmaker Innovation Fund. Thank you to everyone who voted, tested, reported bugs, sent logs, bought a cable or a coffee, and helped other users in the forum and on GitHub. Thank you also to **Snapmaker** for the Innovation Fund and for an open printer that makes a project like this possible. This release is the first one built after the win, and a lot of it comes from you.
@@ -34,10 +40,6 @@ Send a sliced file from OrcaSlicer straight to the printer and assign it in the 
 - **Creality CFS Nano** (opt-in). A cheap four-slot unit that connects through a USB adapter. It knows which slots hold filament, loads and unloads, and lets the filament run freely while printing. No feed assist and no tag reading.
 - **ace2k** (opt-in). [tobecwb's ace2k firmware](https://github.com/tobecwb/ace2k) turns an ACE 2 Pro into a Klipper-style controller. multiACE drives it with its own driver: feed assist that follows the extruder, tag reading when a spool is inserted, the dryer, and every lane can move on its own. That makes **background swaps in multi mode** possible for the first time: a parked head unloads and reloads while another head prints. Flash it from the Devices tab, with tobecwb's permission.
 
-
-
-> [!NOTE]
-> **A personal note.** 1.99 is the pre-release for the last release this year: on December 12, 1.99 becomes **2.0.0**. Until then I'll still do small changes and hotfixes. From December 12 to the end of the year I'm on Christmas holiday, so there is no support from me until next year.
 
 ## What's new in 1.99
 
