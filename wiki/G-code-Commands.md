@@ -10,7 +10,7 @@ multiACE+ groups these macros for you in Fluidd and Mainsail. In Mainsail you ne
 
 | Macro | What it does |
 |---|---|
-| `ACEA__Switch_0..3` | make MMU 1–4 the active MMU (no load) |
+| `ACEA__Switch_0..3` | make MMU 1-4 the active MMU (no load) |
 | `ACEB__Load_0..3` | switch to an MMU and load all its filled slots |
 | `ACEC__Unload_All` | unload every head that holds filament |
 | `ACEC__Unload_T0..T3` | unload one head back to its MMU |
@@ -37,7 +37,13 @@ ACE_SWITCH TARGET=0 [AUTOLOAD=1]
 ACE_CLEAR_HEADS [HEAD=0]
 ```
 
-`ACE_SWAP_HEAD` is the mid-print swap you can insert at a layer, see [Multicolor printing](Multicolor-Printing.md#by-hand). `ACE_CLEAR_HEADS` forgets which slot each head was loaded from, along with the display info. It is part of the [clean reset](Troubleshooting.md#reset-to-a-clean-state).
+`ACE_SWAP_HEAD` is the mid-print swap you can insert at a layer, see [Multicolor printing](Multicolor-Printing.md#by-hand).
+
+```
+ACE_ENCLOSURE_FANS EXHAUST=60 INNER=0    ; enclosure fans in %, for this print
+```
+
+The preflight writes `ACE_ENCLOSURE_FANS` into the file when you choose *Custom* or *Off* for the [enclosure fans](Multicolor-Printing.md#what-the-preflight-shows). It sets the enclosure to idle and runs both fans at the given speed until the end macro turns them off. Without an attached enclosure it only logs a line; the print never stops on it. `ACE_CLEAR_HEADS` forgets which slot each head was loaded from, along with the display info. It is part of the [clean reset](Troubleshooting.md#reset-to-a-clean-state).
 
 ## Ejecting
 
@@ -77,13 +83,14 @@ ACE_BG_SET_INITIAL_LOAD ENABLE=0|1
 ACE_SET_AIRPRINT_DETECTION ENABLE=0|1
 ACE_SET_QUAD_REPLENISH ENABLE=0|1
 ACE_SET_REMEMBER_FILAMENT ENABLE=0|1
-MULTIACE_SET_LANGUAGE LANG=en|de|zh
+MULTIACE_SET_LANGUAGE LANG=en|de|zh|tr
 ```
 
 ## Units, tags and calibration
 
 ```
 ACE_LOCATE ACE=0                   ; blink or jog a unit
+ACE_SET_DAISY_CHAIN ENABLE=0|1     ; ACE 2 daisy chain, from the next firmware restart
 ACE_TAG_READ ACE=0 SLOT=0          ; read the tag of a slot and bind its spool
 ACE_TAG_WRITE ACE=0 SLOT=0 [FORMAT=openspool|anycubic] [UID_SKU=0|1] [SKU=<text>] [SUBTYPE=<text>] [WEIGHT=<g>]
                                    ; write a tag from the bound spool, in the format of tag_write_format unless FORMAT= says otherwise

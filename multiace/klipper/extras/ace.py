@@ -34,7 +34,7 @@ from .ace_spool import (SpoolMixin, SPOOLLINK_RESOLVE_METHOD,
                         SPOOLLINK_STARTUP_CHECK_DELAY)
 from .ace_resistance import ResistanceMixin, RESISTANCE_STRIKE_CLEAR_READS
 
-MULTIACE_VERSION = "1.99-pre"
+MULTIACE_VERSION = "1.99"
 # Virtual slicer tools: T4..T31 (stock LOGICAL_EXTRUDER_NUM is 32). T0-T3
 # are the heads as loaded; tool n >= 4 = ACE (n-4)//4, slot (n-4)%4 (the
 # same numbering BMCU-Klipper uses on the U1).
@@ -87,8 +87,8 @@ THREAD_JOIN_TIMEOUT = 0.05
 # external host can detect engine capability. Additive changes do not bump it.
 ACE_API_VERSION = 1
 
-MULTIACE_BUILD_TAG = "1541df8a"
-MULTIACE_BUNDLE_SHA1 = "3592883"
+MULTIACE_BUILD_TAG = "50a9d549"
+MULTIACE_BUNDLE_SHA1 = "fe5397c"
 # The klipper modules OUTSIDE the bundle sha (ace.py and its helpers), the
 # fixed order the banner's core= value hashes them in. Computed on disk at
 # startup, never stamped: `core=` is the deploy proof the bundle sha does
@@ -889,7 +889,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                 % _cut_heads)
         self.swap_default_temp = config.getint('swap_default_temp', 250, minval=180, maxval=300)
 
-        self.swap_retract_length = config.getint('swap_retract_length', 0, minval=0, maxval=2000)
+        self.swap_retract_length = config.getint('swap_retract_length', 0, minval=0)
 
         # Deliberately not in the shipped ace.cfg: the per-swap ANTI_OOZE
         # stamp is the mechanism, this is only the silent BASE for unstamped
@@ -1048,7 +1048,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             if rl is not None:
                 self._ace_section_retract_length[ace_i] = rl
             # swap_retract_length override allows 0 (= use default retract).
-            srl = ace_sec.getint('swap_retract_length', None, minval=0, maxval=2000)
+            srl = ace_sec.getint('swap_retract_length', None, minval=0)
             if srl is not None:
                 self._ace_section_swap_retract_length[ace_i] = srl
             fs = ace_sec.getint('feed_speed', None, minval=1)
@@ -1065,7 +1065,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                 if rl_s is not None:
                     self._ace_section_retract_length_slot[(ace_i, slot_i)] = rl_s
                 srl_s = ace_sec.getint('swap_retract_length_%d' % slot_i, None,
-                                       minval=0, maxval=2000)
+                                       minval=0)
                 if srl_s is not None:
                     self._ace_section_swap_retract_length_slot[(ace_i, slot_i)] = srl_s
 
@@ -1757,10 +1757,14 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
         self._force_official_count = {}
         # SpoolLink-mode send state per head: {'sid': smid, 't': eventtime,
         # 'n': attempts}. Presence = "this head is SpoolLink-managed" (heal
-        # skips it); popped on the empty-clear. NOT persisted - after a
-        # restart the first heal push re-enters the wrapper and re-sends
-        # once, which is exactly the self-heal we want.
+        # skips it); popped on the empty-clear. NOT persisted: after a
+        # restart, or when a binding lands after the load push, the seed
+        # tick (_spoollink_seed_tick) sends once for a head that has none.
         self._spoollink_sent = {}
+        # Seed attempt per head (spool id tried); a failing resolver call
+        # must not be repeated every tick for the same spool.
+        self._spoollink_seed_tried = {}
+        self._spoollink_seed_ts = 0.
         # One clear attempt per (head, wanted identity) for the stale-claim
         # release in the heal - a failing clear must not retry at 1 Hz.
         self._spoollink_cleared = {}
@@ -2538,6 +2542,10 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             'ACE_PICKUP_CLEAN',
             self.cmd_ACE_PICKUP_CLEAN,
             desc=self.cmd_ACE_PICKUP_CLEAN_help)
+        self.gcode.register_command(
+            'ACE_ENCLOSURE_FANS',
+            self.cmd_ACE_ENCLOSURE_FANS,
+            desc=self.cmd_ACE_ENCLOSURE_FANS_help)
         self.gcode.register_command(
             'ACE_SET_AIRPRINT_DETECTION',
             self.cmd_ACE_SET_AIRPRINT_DETECTION,
@@ -3763,6 +3771,45 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                    '%s mm, %s' % (('%.1f' % box_mm) if box_mm is not None
                                   else '?', ended)),
                   t_all))
+        self.log_always(msg)
+        logging.info(msg)
+
+    cmd_ACE_ENCLOSURE_FANS_help = (
+        '[multiACE] Run the enclosure fans at fixed speeds for this print: '
+        'EXHAUST=0-100 INNER=0-100 (percent). Sets the purifier to idle '
+        'first; skipped when no enclosure is attached.')
+    def cmd_ACE_ENCLOSURE_FANS(self, gcmd):
+        """Stamped by the preflight in place of the slicer's
+        SET_PURIFIER_MODE. A print never stops on it: no enclosure attached
+        or a refused fan command only logs."""
+        exhaust = gcmd.get_float('EXHAUST', 0., minval=0., maxval=100.)
+        inner = gcmd.get_float('INNER', 0., minval=0., maxval=100.)
+        purifier = self.printer.lookup_object('purifier', None)
+        attached = False
+        if purifier is not None:
+            try:
+                attached = bool(purifier.get_status(
+                    self.reactor.monotonic()).get('power_detected'))
+            except Exception:
+                attached = False
+        if not attached:
+            msg = self._t('msg.enclosure_fans_absent')
+            self.log_always(msg)
+            logging.info(msg)
+            return
+        try:
+            self.gcode.run_script_from_command('SET_PURIFIER_MODE MODE=0')
+            for fan, pct in (('exhaust', exhaust), ('inner', inner)):
+                if pct > 0:
+                    self.gcode.run_script_from_command(
+                        'SET_PURIFIER FAN=%s SPEED=%.2f' % (fan, pct / 100.))
+        except Exception as e:
+            msg = self._t('msg.enclosure_fans_failed', error=str(e))
+            self.log_warn(msg)
+            logging.warning(msg)
+            return
+        msg = self._t('msg.enclosure_fans_set', exhaust=int(round(exhaust)),
+                      inner=int(round(inner)))
         self.log_always(msg)
         logging.info(msg)
 
@@ -11922,6 +11969,7 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                             self._spoollink_verify(_vh)
                 except Exception:
                     pass
+            self._spoollink_seed_tick()
             # The multiace world owns the whole head: a SpoolLink spool_id
             # stamped on a non-ACE head would make Moonraker count that spool
             # NEXT TO our booking, so the stamp is taken back - spool id to

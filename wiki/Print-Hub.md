@@ -10,7 +10,7 @@ Control is the cockpit for a running print.
 
 **Webcam.** Pick a camera, and optionally a second tile next to it. The cameras come from Moonraker (crowsnest). If none is configured, the tile says so.
 
-**Print.** Pause, Resume and Cancel, plus sliders for speed, flow and the part fan.
+**Print.** Pause, Resume and Cancel, plus sliders for speed, flow and the part fan. Next to each slider you can type an exact value.
 
 **Temperatures.** Nozzle and bed targets, and **Z offset** in small steps for adjusting the first layers.
 
@@ -24,7 +24,7 @@ History lists every print. For each one it shows the date, the file, the duratio
 
 ![Print Hub → History](images/ui/history.png)
 
-**Reprint** prints the same file again exactly as it is on the printer, without a new preflight. It shows that print's loadout next to what is loaded now, so you can see whether anything needs to change. The **star** adds a print to Favorites.
+**Reprint** prints the same file again exactly as it is on the printer, without a new preflight. It shows that print's loadout next to what is loaded now, so you can see whether anything needs to change. To change the colour assignment first, press **Reopen in Preflight** in the same dialog: the file goes back into the preflight and is planned again (files processed by multiACE+ 1.99 or newer). Printing from there is a new print. The **star** adds a print to Favorites.
 
 At the top, **Measured swap time** shows how long your swaps really take, broken down by kind: first load, same MMU, across MMUs, background and head change. The preflight estimate learns from these numbers, so estimates get better the more you print.
 
@@ -36,7 +36,7 @@ The queue holds prints you've prepared but not started. **Add to queue** in the 
 
 Each entry offers these actions:
 
-- **Launch** checks that the spools the print needs are still loaded. If any are missing, it shows which ones to put back, or lets you prepare the file again.
+- **Launch** asks before it starts the file and checks that the spools the print needs are still loaded. If any are missing, it shows which ones to put back. When a spool holds less filament than the file needs, it warns with **Low filament** before the print starts. If the loadout changed since the file was prepared, **Reopen in Preflight** plans it again.
 - **Preview** shows the estimated time, swaps and needed spools, even while another print runs.
 - **Reassign** opens the file again so you can change the colour assignment.
 - **Replace entry** swaps in a different file.

@@ -2629,7 +2629,7 @@
         <div class="config-row">
           <label>{{ t('ui.config.swap_retract_length') }}</label>
           <input type="number" v-model.number="configForm.swap_retract_length"
-                 min="0" max="2000" step="1" placeholder="900">
+                 min="0" max="5000" step="1" placeholder="900">
         </div>
         <div class="config-row">
           <label>{{ t('ui.config.seat_overshoot') }}</label>
@@ -2849,7 +2849,7 @@
           <div class="per-ace-row">
             <label>{{ t('ui.config.swap_retract_length') }}
               <input type="number" v-model.number="configForm.perAce[i-1].swap_retract_length"
-                     min="0" max="2000" step="10" placeholder="-"> mm
+                     min="0" max="5000" step="10" placeholder="-"> mm
             </label>
           </div>
           <details class="per-slot-block">
@@ -2871,7 +2871,7 @@
                   <td><input type="number" v-model.number="configForm.perAce[i-1].perSlot[s-1].retract_length"
                              min="0" max="5000" step="10" placeholder="-"></td>
                   <td><input type="number" v-model.number="configForm.perAce[i-1].perSlot[s-1].swap_retract_length"
-                             min="0" max="2000" step="10" placeholder="-"></td>
+                             min="0" max="5000" step="10" placeholder="-"></td>
                 </tr>
               </tbody>
             </table>
@@ -3854,6 +3854,38 @@ reboot</pre>
               <option value="unload">{{ t('ui.preflight.after_unload') }}</option>
               <option value="eject">{{ t('ui.preflight.after_eject') }}</option>
             </select></label>
+        </div>
+        <!-- Enclosure fans for this print: collapsed, the header shows the
+             choice; the sliders only for Custom. -->
+        <div class="pf-enclosure">
+          <button type="button" class="pf-enc-head"
+                  :title="t('ui.preflight.enclosure_title')"
+                  @click="preflight.enclosureOpen = !preflight.enclosureOpen">
+            <span class="pf-enc-caret">{{ preflight.enclosureOpen ? '\u25BE' : '\u25B8' }}</span>
+            {{ t('ui.preflight.enclosure') }}:
+            <b>{{ t('ui.preflight.enclosure_' + preflight.enclosure.mode) }}</b>
+            <span v-if="preflight.enclosure.mode === 'custom'" class="muted">
+              {{ preflight.enclosure.exhaust }} % / {{ preflight.enclosure.inner }} %</span>
+          </button>
+          <div v-if="preflight.enclosureOpen" class="pf-enc-body">
+            <div class="preflight-prefs pf-enc-modes">
+              <label v-for="m in ['auto', 'custom', 'off']" :key="'enc-' + m">
+                <input type="radio" :value="m" v-model="preflight.enclosure.mode">
+                {{ t('ui.preflight.enclosure_' + m) }}</label>
+            </div>
+            <template v-if="preflight.enclosure.mode === 'custom'">
+              <label class="pf-enc-slider">
+                <span>{{ t('ui.preflight.enclosure_exhaust') }}</span>
+                <input type="range" min="0" max="100" step="10"
+                       v-model.number="preflight.enclosure.exhaust">
+                <b>{{ preflight.enclosure.exhaust }} %</b></label>
+              <label class="pf-enc-slider">
+                <span>{{ t('ui.preflight.enclosure_inner') }}</span>
+                <input type="range" min="0" max="100" step="10"
+                       v-model.number="preflight.enclosure.inner">
+                <b>{{ preflight.enclosure.inner }} %</b></label>
+            </template>
+          </div>
         </div>
         <!-- an already processed upload, turned back into the slicer export -->
         <p v-if="preflight.report.restored" class="muted small">

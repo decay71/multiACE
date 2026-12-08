@@ -4,7 +4,7 @@
 # [tool.orcaslicer.plugin]
 # name = "multiACE+"
 # description = "Preview. Assign slicer colours to the spools loaded in multiACE+ before a print is sent to a Snapmaker U1. Needs multiACE+ 1.94 or newer on the printer."
-# version = "1.97.6"
+# version = "1.97.7"
 # author = "decay71"
 # ///
 # SPDX-License-Identifier: GPL-3.0-only
@@ -44,7 +44,7 @@ try:
 except ImportError:      # imported outside OrcaSlicer (tests)
     orca = None
 
-VERSION = "1.97.6"
+VERSION = "1.97.7"
 PROCESSED_MARKER = b"; multiACE processed:"
 SEND_NAME = "multiACE+ - assign and send"
 OLD_SEND_NAME = "multiACE - assign and send"      # before 1.95.60
@@ -655,11 +655,35 @@ def wanted_options(options):
     return out
 
 
-def print_body(report, view, choice, prefs=None, plan=None, eject=None):
+ENCLOSURE_MODES = ("auto", "custom", "off")
+
+
+def enclosure_clean(raw):
+    """{"mode", "exhaust", "inner"} from the window, or None when it sent
+    nothing usable. Speeds are whole percent, 0-100."""
+    if not isinstance(raw, dict):
+        return None
+    mode = str(raw.get("mode") or "").strip().lower()
+    if mode not in ENCLOSURE_MODES:
+        return None
+
+    def pct(v, default):
+        try:
+            return max(0, min(100, int(round(float(v)))))
+        except (TypeError, ValueError):
+            return default
+    return {"mode": mode, "exhaust": pct(raw.get("exhaust"), 60),
+            "inner": pct(raw.get("inner"), 0)}
+
+
+def print_body(report, view, choice, prefs=None, plan=None, eject=None,
+               enclosure=None):
     """The /api/preflight/print body for the chosen {t: target_id}.
     prefs: the per-print switches (bed mesh, timelapse, flow calibration).
     eject: after the print, ["a_s", ...] slots to wind out, ["all"] every
     unlocked spool, or ["unload"] the heads only.
+    enclosure: {"mode": "auto"|"custom"|"off", "exhaust", "inner"}; the
+    printer stamps the fans, auto (or none) leaves the file as sliced.
     plan: the id of the plan card the window showed; a load proposal
     ('use all slots') that was not edited prints as that plan, so the
     printer places its copies and checks the spools itself."""
@@ -671,6 +695,9 @@ def print_body(report, view, choice, prefs=None, plan=None, eject=None):
           and re.match(r"^(\d+_\d+|unload|all)$", k)]
     if ej:
         body["eject"] = ej
+    enc = enclosure_clean(enclosure)
+    if enc is not None:
+        body["enclosure"] = enc
     card = plan_for_choice(view, choice, plan) if plan else None
     if card is not None and card.get("id") == plan \
             and card.get("scope") == "all" and view["head_mode"]:
@@ -710,10 +737,11 @@ def print_body(report, view, choice, prefs=None, plan=None, eject=None):
 
 def rewrite_into(printer, report, view, choice, gcode_path,
                  progress=None, cancelled=None, sleep=time.sleep,
-                 prefs=None, options=None, plan=None, eject=None):
+                 prefs=None, options=None, plan=None, eject=None,
+                 enclosure=None):
     """Have the printer rewrite the file and put the result at gcode_path.
     options: printer settings from the window, applied first."""
-    body = print_body(report, view, choice, prefs, plan, eject)
+    body = print_body(report, view, choice, prefs, plan, eject, enclosure)
     wanted = wanted_options(options)
     if wanted:
         printer.set_options(wanted)
@@ -914,6 +942,15 @@ class LocalEngine:
                 other = tmp_b if final == tmp_a else tmp_a
                 run(journal, core.prepend_print_prefs, final, other, *prefs)
                 final = other
+            # enclosure fans (multiACE+ 1.99): an older printer's code has
+            # no enclosure_choice/apply_enclosure, the file stays as sliced
+            enc = (core.enclosure_choice(body.get("enclosure"))
+                   if hasattr(core, "enclosure_choice") else None)
+            if enc is not None and hasattr(core, "apply_enclosure"):
+                other = tmp_b if final == tmp_a else tmp_a
+                run(journal, core.apply_enclosure, final, other,
+                    enc[0], enc[1])
+                final = other
             if body.get("eject"):
                 unload = "unload" in body["eject"]
                 if not hasattr(self.core, "append_eject") or (
@@ -964,10 +1001,10 @@ def make_engine(printer):
 
 def rewrite_local(engine, printer, report, view, choice, gcode_path,
                   progress=None, prefs=None, options=None, cancelled=None,
-                  plan=None, eject=None):
+                  plan=None, eject=None, enclosure=None):
     """rewrite_into, computed here. The settings and the per-print
     switches still go to the printer."""
-    body = print_body(report, view, choice, prefs, plan, eject)
+    body = print_body(report, view, choice, prefs, plan, eject, enclosure)
     wanted = wanted_options(options)
     if wanted:
         printer.set_options(wanted)
@@ -992,11 +1029,11 @@ def is_default_choice(view, choice):
 
 def queue_local(engine, printer, report, view, choice, gcode_path, name,
                 progress=None, prefs=None, options=None, cancelled=None,
-                plan=None, eject=None):
+                plan=None, eject=None, enclosure=None):
     """Rewrite the file here and stage it in the printer's print queue.
     The per-print switches travel in the file's marker; the queue applies
     them when the entry is started."""
-    body = print_body(report, view, choice, prefs, plan, eject)
+    body = print_body(report, view, choice, prefs, plan, eject, enclosure)
     wanted = wanted_options(options)
     if wanted:
         printer.set_options(wanted)
@@ -1485,6 +1522,18 @@ button.b{padding:8px 14px;border:1px solid var(--ctl);border-radius:0;background
 button.b:hover:not(:disabled){border-color:var(--acc)}
 button.b.go{background:var(--acc);border-color:var(--acc);color:var(--accfg);font-weight:600}
 button.b:disabled{opacity:.45;cursor:default}
+.enc-h{cursor:pointer;user-select:none;display:flex;gap:8px;align-items:baseline}
+.enc-h .car{display:inline-block;width:10px;transition:transform .15s}
+.enc-h.open .car{transform:rotate(90deg)}
+.enc-h .encs{color:var(--fg);text-transform:none;letter-spacing:0;font-weight:400}
+.seg{display:flex;margin-bottom:8px}
+.seg button{flex:1;padding:6px 8px;border:1px solid var(--line);margin-left:-1px;background:var(--card);color:var(--fg);font:inherit;cursor:pointer}
+.seg button:first-child{margin-left:0}
+.seg button.on{background:var(--acc);border-color:var(--acc);color:var(--accfg);font-weight:600}
+.seg button:disabled{opacity:.45;cursor:default}
+label.sl{display:grid;grid-template-columns:150px 1fr 48px;gap:8px;align-items:center;margin:4px 0}
+label.sl b{text-align:right;font-weight:400}
+label.sl input{width:100%}
 </style></head><body>
 <header><div class="logo">m<span>U</span>lt<span>1</span>ACE<span>+</span></div><select id="tgt" hidden></select><div id="file"></div><div class="sum" id="sum"></div></header>
 <main>
@@ -1498,6 +1547,16 @@ button.b:disabled{opacity:.45;cursor:default}
  <div id="optbox" hidden>
   <div class="sec gap" id="h2"></div><div class="opts" id="prefs"></div>
   <div class="sec gap" id="h3"></div><div class="opts" id="sets"></div>
+  <div id="encbox" hidden>
+   <div class="sec gap enc-h" id="ench"><span class="car" id="encc">&#9656;</span><span id="enct"></span><span class="encs" id="encs"></span></div>
+   <div id="encbody" hidden>
+    <div class="seg" id="encm"><button type="button" data-m="auto"></button><button type="button" data-m="custom"></button><button type="button" data-m="off"></button></div>
+    <div id="encsl" hidden>
+     <label class="sl"><span id="encxt"></span><input type="range" id="encx" min="0" max="100" step="10"><b id="encxv"></b></label>
+     <label class="sl"><span id="encit"></span><input type="range" id="enci" min="0" max="100" step="10"><b id="enciv"></b></label>
+    </div>
+   </div>
+  </div>
  </div>
 </main>
 <footer>
@@ -1532,7 +1591,9 @@ const T = DE ? {
   airprint:"Air-Print", quad:"Quad Replenish", replenish:"Stock-Replenish",
   noodle:"Spaghetti-Erkennung", clean_bed:"Fremdkörper auf dem Bett", led_off:"Licht aus am Ende",
   sens_high:"Empfindlichkeit hoch (klicken für niedrig)", sens_low:"Empfindlichkeit niedrig (klicken für hoch)",
-  twin:"Filament {n}: gleiche Farbe, im Bild nicht zu trennen"
+  twin:"Filament {n}: gleiche Farbe, im Bild nicht zu trennen",
+  enc:"Gehäuselüfter", enc_auto:"Auto", enc_custom:"Eigene", enc_off:"Aus", enc_x:"Abluft", enc_i:"Umluft",
+  enc_tip:"Auto: der Modus aus dem Slicer-Profil. Aus: beide Gehäuselüfter bleiben aus. Eigene: beide Lüfter laufen den ganzen Druck mit der eingestellten Drehzahl. Braucht ein angeschlossenes Gehäuse; am Druckende gehen die Lüfter aus."
 } : {
   pl_loaded:"As loaded", pl_optimize:"Optimize", pl_layer:"Layer", pl_color:"Color",
   h0:"Slicer colours  ·  pick a colour, then click a spool", h1:"Loaded spools",
@@ -1552,7 +1613,9 @@ const T = DE ? {
   airprint:"Air print", quad:"Quad Replenish", replenish:"Stock replenish",
   noodle:"Spaghetti detection", clean_bed:"Objects on the bed", led_off:"Light off when done",
   sens_high:"Sensitivity high (click for low)", sens_low:"Sensitivity low (click for high)",
-  twin:"Filament {n}: same colour, the image cannot tell them apart"
+  twin:"Filament {n}: same colour, the image cannot tell them apart",
+  enc:"Enclosure fans", enc_auto:"Auto", enc_custom:"Custom", enc_off:"Off", enc_x:"Exhaust fan speed", enc_i:"Recirculation fan speed",
+  enc_tip:"Auto: the mode from the slicer profile. Off: both enclosure fans stay off. Custom: both fans run at the set speed for the whole print. Needs an attached enclosure; the fans turn off when the print ends."
 };
 const PREFS = ["bed_mesh", "camera", "flow_cal"];
 const SETS = ["airprint", "quad", "replenish", "noodle", "clean_bed", "led_off"];
@@ -1636,6 +1699,7 @@ function refresh(){
   $("queue").disabled = busy || !all;
   $("pre").disabled = busy || !view;
   document.querySelectorAll("label.opt input").forEach(x => x.disabled = busy);
+  if (typeof encDraw === "function") encDraw();
 }
 function isUnset(a, s){ return a != null && (view.unset_slots || []).includes(a + "_" + s); }
 function tile(x, n, a){
@@ -1826,6 +1890,29 @@ function resync(was){       // the printer's spools changed: keep what still fit
   $("queue").hidden = !view.can_queue;
   if (busy) refresh(); else render();
 }
+var enc = null, encOpen = false;      // enclosure fans for this print; null = the printer has no such choice
+function encDraw(){
+  const box = $("encbox"); box.hidden = !enc; if (!enc) return;
+  $("ench").classList.toggle("open", encOpen); $("encbody").hidden = !encOpen;
+  $("encs").textContent = T["enc_" + enc.mode] + (enc.mode === "custom" ? "  ·  " + enc.exhaust + " % / " + enc.inner + " %" : "");
+  document.querySelectorAll("#encm button").forEach(b => { b.classList.toggle("on", b.dataset.m === enc.mode); b.disabled = busy; });
+  $("encsl").hidden = enc.mode !== "custom";
+  $("encx").value = enc.exhaust; $("enci").value = enc.inner; $("encx").disabled = busy; $("enci").disabled = busy;
+  $("encxv").textContent = enc.exhaust + " %"; $("enciv").textContent = enc.inner + " %";
+}
+function encInit(sp){
+  const e = sp && sp.enclosure && typeof sp.enclosure === "object" ? sp.enclosure : null;
+  const pc = (v, d) => { const n = Math.round(Number(v)); return isFinite(n) ? Math.max(0, Math.min(100, n)) : d; };
+  enc = e ? {mode: ["auto", "custom", "off"].includes(e.mode) ? e.mode : "auto", exhaust: pc(e.exhaust, 60), inner: pc(e.inner, 0)} : null;
+  encOpen = false; encDraw();
+}
+$("enct").textContent = T.enc; $("ench").title = T.enc_tip;
+$("encxt").textContent = T.enc_x; $("encit").textContent = T.enc_i;
+document.querySelectorAll("#encm button").forEach(b => { b.textContent = T["enc_" + b.dataset.m]; b.title = T.enc_tip;
+  b.onclick = () => { if (!enc || busy) return; enc.mode = b.dataset.m; encDraw(); }; });
+$("ench").onclick = () => { encOpen = !encOpen; encDraw(); };
+$("encx").oninput = () => { if (enc) { enc.exhaust = +$("encx").value; encDraw(); } };
+$("enci").oninput = () => { if (enc) { enc.inner = +$("enci").value; encDraw(); } };
 function setup(){
   by = {}; view.targets.forEach(x => by[x.id] = x);
   choice = {}; view.rows.forEach(r => { if (r.default) choice[r.t] = r.default; });
@@ -1846,6 +1933,7 @@ function setup(){
     const k = b.dataset.s; sens[k] = sens[k] === "high" ? "low" : "high";
     b.textContent = sens[k] === "high" ? "H" : "L"; b.title = T["sens_" + sens[k]]; });
   $("h3").hidden = !have.length;
+  encInit(sp);
   $("optbox").hidden = false;
   $("queue").hidden = !view.can_queue;
   $("look").hidden = !liveSources().length; $("look").textContent = T.look;
@@ -1871,7 +1959,8 @@ function fire(action){
   const eject = view.can_unload && unl && unl.checked ? ["unload"]
     : view.can_eject && eja && eja.checked ? (view.can_eject_all ? ["all"] : (view.eject_slots || [])) : [];
   const after_print = !(unl && eja) ? undefined : unl.checked ? "unload" : eja.checked ? "eject" : "none";   // only when both choices are shown
-  window.orca.postMessage({action, choice: c, prefs, options, plan: p ? p.id : "", eject, after_print});
+  const enclosure = enc ? {mode: enc.mode, exhaust: enc.exhaust, inner: enc.inner} : undefined;   // only when the printer offers it
+  window.orca.postMessage({action, choice: c, prefs, options, plan: p ? p.id : "", eject, after_print, enclosure});
 }
 window.orca.onMessage(m => {
   if (!m || typeof m !== "object") return;
@@ -2370,6 +2459,10 @@ def remember_send_prefs(printer, view, msg):
     after = msg.get("after_print")
     if after in ("none", "unload", "eject"):
         out["after_print"] = after
+    enc = enclosure_clean(msg.get("enclosure"))
+    if enc is not None and isinstance(view["send_prefs"].get("enclosure"),
+                                      dict):
+        out["enclosure"] = enc
     try:
         save(out)
     except Exception:
@@ -2708,6 +2801,7 @@ def run_window(ctx, printer, gcode_path, name, known=None, ui=None,
                     options=msg.get("options") or {},
                     plan=str(msg.get("plan") or ""),
                     eject=list(msg.get("eject") or []),
+                    enclosure=msg.get("enclosure"),
                     cancelled=lambda: stop.is_set() or ctx.cancelled())
                 choice = msg.get("choice") or {}
                 remember_send_prefs(printer, view, msg)

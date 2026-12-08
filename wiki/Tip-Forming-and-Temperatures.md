@@ -36,7 +36,7 @@ These two tables contain only parameters, so they keep the stock pull and only c
 | `<mm>@<feedrate>` | extruder move, feedrate in mm/min. Positive pushes, negative retracts. |
 | `pause:<ms>` | wait, after the moves before it have finished |
 | `temp:<C>` | set the nozzle target, don't wait |
-| `waittemp:<C>` | set and wait, up or down (100–350 °C) |
+| `waittemp:<C>` | set and wait, up or down (100-350 °C) |
 | `fan:<0-255>` | part fan. Skipped in background swaps. |
 
 ### Parameters
@@ -45,11 +45,11 @@ Parameters aren't steps. They set temperatures and priming for the whole swap.
 
 | Parameter | Range | Meaning, and what applies without it |
 |---|---|---|
-| `unloadtemp:<C>` | 175–350 | temperature for the unload. Without it: the firmware's filament database (firmware 2.1+), else the load temperature. |
-| `loadtemp:<C>` | 175–350 | temperature for the load. Without it: the database, else 250. |
-| `bgtemp:<C>` | 175–350 | load temperature for [background swaps](Background-Swaps.md) only |
-| `bgprimespeed:<mm/min>` | 60–1200 | background prime feedrate. Without it: 240 (4 mm/s). |
-| `prime:<mm>[@<f>]` | 1–200 mm | hot purge before the tip is formed, default feedrate 300 |
+| `unloadtemp:<C>` | 175-350 | temperature for the unload. Without it: the firmware's filament database (firmware 2.1+), else the load temperature. |
+| `loadtemp:<C>` | 175-350 | temperature for the load. Without it: the database, else 250. |
+| `bgtemp:<C>` | 175-350 | load temperature for [background swaps](Background-Swaps.md) only |
+| `bgprimespeed:<mm/min>` | 60-1200 | background prime feedrate. Without it: 240 (4 mm/s). |
+| `prime:<mm>[@<f>]` | 1-200 mm | hot purge before the tip is formed, default feedrate 300 |
 | `primetemp:<C>` | | temperature for `prime` (needs `prime`) |
 
 ### Rules
@@ -93,7 +93,7 @@ A Prusa-style ramming sequence. It is a starting point, not a calibrated profile
 petg: 30@400, 0.7@1600, 0.7@2200, 0.7@2800, -27@2700, pause:200, 2@600, -2@600, 2@600, -2@600, -35@1500
 ```
 
-The community "SkinnyDip" technique dips the hot tip back into the melt zone to strip off hairs. The dip depth depends on your hardware, so start around 25–30 mm:
+The community "SkinnyDip" technique dips the hot tip back into the melt zone to strip off hairs. The dip depth depends on your hardware, so start around 25-30 mm:
 
 ```ini
 pla: 30@400, 0.7@1600, 0.7@2400, -27@2700, fan:255, waittemp:180, 2@600, -2@600, 2@600, -2@600, 28@2000, pause:100, -28@2000, waittemp:220, fan:0, -35@1500

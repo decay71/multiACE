@@ -14,7 +14,7 @@ The web UI runs on the printer at `http://<printer-ip>/multiace/`. It works in a
 
 **Config** has three sub-tabs. **Settings** holds every option, explained in the [Settings reference](Settings-Reference.md). **Devices** is where units get their places and firmware, see [Devices and drivers](Devices-and-Drivers.md). **Calibration** measures the Bowden paths, see [Bowden calibration](Bowden-Calibration.md). It is hidden in normal mode.
 
-On the right of the bar are the connection indicator (it reads **live** when everything is fine), the language picker (English, German or Chinese) and the **G-code** button, which starts the [preflight](Multicolor-Printing.md) for a sliced file.
+On the right of the bar are the connection indicator (it reads **live** when everything is fine), the language picker (English, German, Chinese or Turkish) and the **G-code** button, which starts the [preflight](Multicolor-Printing.md) for a sliced file.
 
 The UI also accepts plugins, which add their own tabs to this bar.
 
