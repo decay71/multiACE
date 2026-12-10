@@ -41,7 +41,11 @@ Send a sliced file from OrcaSlicer straight to the printer and assign it in the 
 - **ace2k** (opt-in). [tobecwb's ace2k firmware](https://github.com/tobecwb/ace2k) turns an ACE 2 Pro into a Klipper-style controller. multiACE drives it with its own driver: feed assist that follows the extruder, tag reading when a spool is inserted, the dryer, and every lane can move on its own. That makes **background swaps in multi mode** possible for the first time: a parked head unloads and reloads while another head prints. Flash it from the Devices tab, with tobecwb's permission.
 
 
-## What's new in 1.99
+## What's new in 1.99 Hotfix 1
+
+- Load: waits for a tag only when the spool has one (#304)
+- Swap: the swap temperature uses the tip forming loadtemp instead of the database value (#306)
+- Status: dryer remaining time shown in minutes instead of seconds (#307)
 
 Thanks to everyone who joined in for this release. **[amgresset](https://github.com/amgresset)** (Tony Gresset) built the ACE 2 daisy chain, and **[rishatgaliulin-stack](https://github.com/rishatgaliulin-stack)** tested it with four units on two cables. **[stefanodangelo](https://github.com/stefanodangelo)** extended the Print Hub and wrote the new wiki, **[Tareku99](https://github.com/Tareku99)** taught the feeder heads to learn tag UIDs, and **[atikturk](https://github.com/atikturk)** translated the whole web UI into Turkish.
 
