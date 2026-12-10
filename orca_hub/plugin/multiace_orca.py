@@ -4,7 +4,7 @@
 # [tool.orcaslicer.plugin]
 # name = "multiACE+"
 # description = "Preview. Assign slicer colours to the spools loaded in multiACE+ before a print is sent to a Snapmaker U1. Needs multiACE+ 1.94 or newer on the printer."
-# version = "1.97.7"
+# version = "1.99.0"
 # author = "decay71"
 # ///
 # SPDX-License-Identifier: GPL-3.0-only
@@ -44,7 +44,7 @@ try:
 except ImportError:      # imported outside OrcaSlicer (tests)
     orca = None
 
-VERSION = "1.97.7"
+VERSION = "1.99.0"
 PROCESSED_MARKER = b"; multiACE processed:"
 SEND_NAME = "multiACE+ - assign and send"
 OLD_SEND_NAME = "multiACE - assign and send"      # before 1.95.60
@@ -2423,7 +2423,7 @@ def window_view(printer, engine, report, gcode_path, thumb=None):
     view["can_unload"] = bool(engine is not None
                               and hasattr(getattr(engine, "core", None),
                                           "eject_wants_unload"))
-    # one ACE_EJECT_ALL instead of a line per slot (multiACE+ 1.97 on): it
+    # one ACE_EJECT_ALL instead of a line per slot (multiACE+ 1.99 on): it
     # skips locked slots itself and runs the lanes of an ace2k together
     view["can_eject_all"] = bool(view["can_eject"] and hasattr(
         getattr(engine, "core", None), "eject_wants_all"))

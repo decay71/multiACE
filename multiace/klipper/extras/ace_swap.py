@@ -1295,6 +1295,27 @@ class SwapMixin:
                     '[multiACE] _get_swap_temp head=%d step1 ptc lookup: '
                     'vendor=%r type=%r sub=%r -> get_load_temp=%r'
                     % (head, v, t, s, temp))
+                # The [ace_tipform] 'loadtemp:' parameter goes before the
+                # DB value, the same chain the load itself runs on
+                # (filament_feed_ace._get_filament_temp, floor 175).
+                # Without it the preheat and the wipe around a load at
+                # print start went to the DB temp (Generic PLA 250) while
+                # the load ran at loadtemp (issue #306). The stuck-tip
+                # retry keeps the DB temp, it does not come through here.
+                try:
+                    try:
+                        _soft = bool(fp.get_is_soft(v, t, s))
+                    except Exception:
+                        _soft = False
+                    _ov = self.tipform_load_temp_for(head, soft=_soft)
+                except Exception:
+                    _ov = None
+                if _ov:
+                    _ov = max(int(_ov), 175)
+                    logging.info(
+                        '[multiACE] _get_swap_temp head=%d tipform '
+                        'loadtemp %d replaces DB %r' % (head, _ov, temp))
+                    temp = _ov
                 if temp and temp >= 170:
                     # Cap the swap HOLD temp at the live print target so the
                     # head doesn't sit hotter than the print itself during the

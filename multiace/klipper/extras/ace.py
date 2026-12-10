@@ -34,7 +34,7 @@ from .ace_spool import (SpoolMixin, SPOOLLINK_RESOLVE_METHOD,
                         SPOOLLINK_STARTUP_CHECK_DELAY)
 from .ace_resistance import ResistanceMixin, RESISTANCE_STRIKE_CLEAR_READS
 
-MULTIACE_VERSION = "1.99"
+MULTIACE_VERSION = "1.99.1"
 # Virtual slicer tools: T4..T31 (stock LOGICAL_EXTRUDER_NUM is 32). T0-T3
 # are the heads as loaded; tool n >= 4 = ACE (n-4)//4, slot (n-4)%4 (the
 # same numbering BMCU-Klipper uses on the U1).
@@ -87,7 +87,7 @@ THREAD_JOIN_TIMEOUT = 0.05
 # external host can detect engine capability. Additive changes do not bump it.
 ACE_API_VERSION = 1
 
-MULTIACE_BUILD_TAG = "50a9d549"
+MULTIACE_BUILD_TAG = "931800f6"
 MULTIACE_BUNDLE_SHA1 = "fe5397c"
 # The klipper modules OUTSIDE the bundle sha (ace.py and its helpers), the
 # fixed order the banner's core= value hashes them in. Computed on disk at
@@ -16046,6 +16046,15 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
         'unload_prepare', 'unload_homing', 'unload_picking',
         'unload_heating', 'unload_heat_finish', 'unload_doing'))
 
+    @staticmethod
+    def _slot_tag_reading(slot_info):
+        """True while the slot is reading a tag: rfid 3 (identifying,
+        ace2k searching or reading) or the ACE 2 status 'identifying'."""
+        if not isinstance(slot_info, dict):
+            return False
+        return (slot_info.get('rfid') == 3
+                or str(slot_info.get('status') or '') == 'identifying')
+
     def _feed_op_running(self, head):
         """True when the feed channel of `head` is inside a load or unload."""
         try:
@@ -21574,13 +21583,19 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             self._audit_state('LOAD_HEAD', {'head': head, 'feeder': True})
             return
 
-        rfid_deadline = self.reactor.monotonic() + 3.0
-        while self.reactor.monotonic() < rfid_deadline:
-            if self._info['slots'][slot].get('rfid', 0) != 0:
-                break
-            self.reactor.pause(self.reactor.monotonic() + 0.1)
-        if self._info['slots'][slot].get('rfid', 0) == 0:
-            logging.info('[multiACE] LOAD_HEAD: RFID not ready for slot %d after wait' % slot)
+        # Wait for the tag only while the slot is reading one (a spool
+        # inserted and loaded at once). A slot without a tag, or with a
+        # tag read long before, has nothing to wait for; waiting there
+        # cost 3 s with a hot nozzle after every flush.
+        if self._slot_tag_reading(self._info['slots'][slot]):
+            rfid_deadline = self.reactor.monotonic() + 3.0
+            while self.reactor.monotonic() < rfid_deadline:
+                if not self._slot_tag_reading(self._info['slots'][slot]):
+                    break
+                self.reactor.pause(self.reactor.monotonic() + 0.1)
+            if self._info['slots'][slot].get('rfid', 0) != 2:
+                logging.info('[multiACE] LOAD_HEAD: tag of slot %d still not '
+                             'read after 3 s' % slot)
 
         slot_info = self._info['slots'][slot]
         self._head_source[head] = self._inherit_prev_capture(
@@ -23134,10 +23149,15 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             ds = (self._info_per_ace.get(i, {}) or {}).get('dryer_status', {}) or {}
             d_status = ds.get('status', '?')
             if d_status not in ('stop', 'free', '?'):
+                # remain_time is seconds on every driver (the web shows
+                # it / 60 as well)
+                try:
+                    remain = '%d' % round(int(ds.get('remain_time')) / 60.0)
+                except (TypeError, ValueError):
+                    remain = '?'
                 self.log_always(
                     '    dryer: %s (target %s C, remain %s min)' % (
-                        d_status, ds.get('target_temp', '?'),
-                        ds.get('remain_time', '?')))
+                        d_status, ds.get('target_temp', '?'), remain))
             else:
                 self.log_always('    dryer: %s' % d_status)
 
