@@ -39,6 +39,7 @@ Send a sliced file from OrcaSlicer straight to the printer and assign it in the 
 - **Ready-made cable** from the [shop](https://postapocalyptic-diy.com/shop/): no soldering, no hunting for adapters.
 - **ACE 2 daisy chain**: several ACE 2 Pro units on one cable.
 - **[Wiki](https://github.com/decay71/multiACE/wiki)** with a quickstart and step-by-step chapters.
+- **Bowden path calibration** *(by [physicsG](https://github.com/physicsG))*
 
 ### Better control
 - **Print Hub**: queue, history and printer control in the web UI, with a check before each queued print whether the spools will last.
