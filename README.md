@@ -26,15 +26,28 @@ multiACE won Tier 1 in the Hardware Mod category of the Snapmaker Innovation Fun
 
 ## What makes it multiACE+
 
-multiACE was built for exactly one device, the ACE Pro, and later the ACE 2. multiACE+ puts a driver layer between the engine and the hardware: every changer is a driver that tells the engine what it can do (sensors, feed assist, drying, tag reading, moving lanes on their own), and loading, unloading, swaps, recovery, the preflight and the web UI work the same on top of it.
+In the last three months multiACE became simpler to set up, more flexible and better integrated. It started as a driver for one device, the ACE Pro. multiACE+ puts a driver layer between the engine and the hardware, so loading, unloading, swaps, recovery, the preflight and the web UI work the same for every changer.
 
 ### multiACE+ plugin for OrcaSlicer [multiACE+ in Orca Hub](https://cloud.orcaslicer.com/app/plugins/plugin-hub/3a9455df-8d2c-45a1-b95b-e3fa7e2d85f8)
-Send a sliced file from OrcaSlicer straight to the printer and assign it in the same window: the plugin runs the preflight itself, shows what is loaded on the printer, and offers the plans (as loaded, optimize, layer, color) in multi and head mode, either reordering the loaded spools only or using all slots with a load proposal. The preview takes the colours of the chosen spools, the plan shows its background swaps, and a weight check warns before a spool runs short. Install it from the OrcaSlicer plugin hub or from the Config tab.
+Send a sliced file from OrcaSlicer straight to the printer and assign it in the same window: the plugin runs the preflight itself, shows what is loaded on the printer, offers the plans (as loaded, optimize, layer, color) in multi and head mode, previews the print in the colours of your spools and warns before a spool runs short.
 
-**New drivers:**
+### Drivers
+- **Creality CFS Nano** (opt-in): a cheap four-slot unit on a USB adapter. It knows which slots hold filament, loads, unloads and runs freely while printing.
+- **ace2k** (opt-in): [tobecwb's ace2k firmware](https://github.com/tobecwb/ace2k) for the ACE 2 Pro, with feed assist that follows the extruder, tag reading, the dryer and lanes that move on their own. That makes background swaps possible in multi mode. Flash it from the Devices tab.
 
-- **Creality CFS Nano** (opt-in). A cheap four-slot unit that connects through a USB adapter. It knows which slots hold filament, loads and unloads, and lets the filament run freely while printing. No feed assist and no tag reading.
-- **ace2k** (opt-in). [tobecwb's ace2k firmware](https://github.com/tobecwb/ace2k) turns an ACE 2 Pro into a Klipper-style controller. multiACE drives it with its own driver: feed assist that follows the extruder, tag reading when a spool is inserted, the dryer, and every lane can move on its own. That makes **background swaps in multi mode** possible for the first time: a parked head unloads and reloads while another head prints. Flash it from the Devices tab, with tobecwb's permission.
+### Easy to start
+- **Ready-made cable and Bowden setup** from the [shop](https://postapocalyptic-diy.com/shop/): no soldering, no hunting for adapters.
+- **ACE 2 daisy chain**: several ACE 2 Pro units on one cable.
+- **[Wiki](https://github.com/decay71/multiACE/wiki)** with a quickstart and step-by-step chapters.
+
+### Better control
+- **Print Hub**: queue, history and printer control in the web UI, with a check before each queued print whether the spools will last.
+
+### Built into other projects
+- **paxx Extended Firmware**: multiACE ships as a ready-made package in the rolling releases.
+- **HelixScreen**: [physicsG's fork](https://github.com/physicsG/helixscreen) drives multiACE from the printer's touchscreen.
+- **Filament cutter**: cuschie.c's [toolhead cutter for the U1](https://forum.snapmaker.com/t/u1-filament-cutter-toolhead-integrated-mechanical-filament-cutter-for-mmus/44592) replaces tip forming.
+- **More slicer integrations**: other OrcaSlicer plugins such as Dragg30's multiACE Bridge, and Snapmaker Orca forks like [FOrca Slicer](https://github.com/jiyang1018/FOrcaSlicer).
 
 
 ## What's new in 2.00
