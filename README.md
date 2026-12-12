@@ -45,7 +45,7 @@ Send a sliced file from OrcaSlicer straight to the printer and assign it in the 
 
 ### Built into other projects
 - **paxx Extended Firmware**: multiACE ships as a ready-made package in the rolling releases.
-- **HelixScreen**: [physicsG's fork](https://github.com/physicsG/helixscreen) drives multiACE from the printer's touchscreen.
+- **HelixScreen**: drives multiACE from the printer's touchscreen now.
 - **Filament cutter**: cuschie.c's [toolhead cutter for the U1](https://forum.snapmaker.com/t/u1-filament-cutter-toolhead-integrated-mechanical-filament-cutter-for-mmus/44592) replaces tip forming.
 - **More slicer integrations**: other OrcaSlicer plugins such as Dragg30's multiACE Bridge, and Snapmaker Orca forks like [FOrca Slicer](https://github.com/jiyang1018/FOrcaSlicer).
 
