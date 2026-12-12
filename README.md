@@ -36,7 +36,7 @@ Send a sliced file from OrcaSlicer straight to the printer and assign it in the 
 - **ace2k** (opt-in): [tobecwb's ace2k firmware](https://github.com/tobecwb/ace2k) for the ACE 2 Pro, with feed assist that follows the extruder, tag reading, the dryer and lanes that move on their own. That makes background swaps possible in multi mode. Flash it from the Devices tab.
 
 ### Easy to start
-- **Ready-made cable and Bowden setup** from the [shop](https://postapocalyptic-diy.com/shop/): no soldering, no hunting for adapters.
+- **Ready-made cable** from the [shop](https://postapocalyptic-diy.com/shop/): no soldering, no hunting for adapters.
 - **ACE 2 daisy chain**: several ACE 2 Pro units on one cable.
 - **[Wiki](https://github.com/decay71/multiACE/wiki)** with a quickstart and step-by-step chapters.
 
