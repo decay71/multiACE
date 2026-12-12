@@ -12,7 +12,7 @@
 
 
 > [!NOTE]
-> **A personal note.** 1.99 is the pre-release for the last release this year: on December 12, 1.99 becomes **2.0.0**. Until then I'll still do small changes and hotfixes. From December 12 to the end of the year I'm on Christmas holiday, so there is no support from me until next year.
+> **A personal note.** 2.0.0 is the last release this year: from December 12 to the end of the year I'm on Christmas holiday, so there is no support from me until next year. Until then, only collaborators can open issues here.
 
 
 
@@ -31,17 +31,13 @@ multiACE was built for exactly one device, the ACE Pro, and later the ACE 2. mul
 ### multiACE+ plugin for OrcaSlicer [multiACE+ in Orca Hub](https://cloud.orcaslicer.com/app/plugins/plugin-hub/3a9455df-8d2c-45a1-b95b-e3fa7e2d85f8)
 Send a sliced file from OrcaSlicer straight to the printer and assign it in the same window: the plugin runs the preflight itself, shows what is loaded on the printer, and offers the plans (as loaded, optimize, layer, color) in multi and head mode, either reordering the loaded spools only or using all slots with a load proposal. The preview takes the colours of the chosen spools, the plan shows its background swaps, and a weight check warns before a spool runs short. Install it from the OrcaSlicer plugin hub or from the Config tab.
 
-- **One driver per changer.** Each one can be switched on or off. Want to bring another filament changer to multiACE+? The [driver guide](multiace/docs/DRIVER_GUIDE.md) shows how, using the CFS Nano as the example. New drivers are very welcome as pull requests.
-- **Devices tab.** Every unit gets a fixed place, MMU 1 to 4, and keeps it when you plug it into another USB port. Give your units names, take one out, or press *Locate* to see which one is which. A unit that is missing keeps its place and its spools.
-- **Up to four units, mixed** in any combination of the drivers below.
-
-**First new drivers:**
+**New drivers:**
 
 - **Creality CFS Nano** (opt-in). A cheap four-slot unit that connects through a USB adapter. It knows which slots hold filament, loads and unloads, and lets the filament run freely while printing. No feed assist and no tag reading.
 - **ace2k** (opt-in). [tobecwb's ace2k firmware](https://github.com/tobecwb/ace2k) turns an ACE 2 Pro into a Klipper-style controller. multiACE drives it with its own driver: feed assist that follows the extruder, tag reading when a spool is inserted, the dryer, and every lane can move on its own. That makes **background swaps in multi mode** possible for the first time: a parked head unloads and reloads while another head prints. Flash it from the Devices tab, with tobecwb's permission.
 
 
-## What's new in 1.99 Hotfix 1
+## What's new in 2.00
 
 - Load: waits for a tag only when the spool has one (#304)
 - Swap: the swap temperature uses the tip forming loadtemp instead of the database value (#306)
@@ -77,11 +73,6 @@ The [multiACE+ wiki](https://github.com/decay71/multiACE/wiki) is a step-by-step
 - A plan that gains nothing keeps the loaded spools, and `unload_probe_speed` gives a gentler first pull when unloading. *(by decay71)*
 - Fixes for reconnects on RESUME, normal mode with side feeders, SpoolLink spool ids after a restart, long Bowden paths in the calibration and eject messages. *(by decay71)*
 - udev rule for the CH9104 four-port USB-RS485 adapter *(by decay71)*, ace2k flasher 0.17.1 *(by tobecwb)*.
-
-## What's new in 1.97
-
-### multiACE+ plugin for OrcaSlicer (1.94 feature enhanced)
-New: send and assign straight from OrcaSlicer, see [What makes it multiACE+](#what-makes-it-multiace). Needs multiACE+ 1.94 or newer.
 
 For developers who want to build or update their own integration, the interface is documented here:
 - [LOADOUT_API.md](multiace/docs/LOADOUT_API.md) - reading the loadout, running the preflight in a plugin, the queue
@@ -123,6 +114,13 @@ The ACE firmware flash in the Devices tab is simpler now: each unit flashes from
 This release would look very different without the people who joined in. **[stefanodangelo](https://github.com/stefanodangelo)** built a whole new part of the web UI, the Print Hub, almost on his own, and brought tests and CI with it. **[docx-tech](https://github.com/docx-tech)** pushed background swaps further than anyone, with ideas, code and  long test prints. **[tobecwb](https://github.com/tobecwb/ace2k)** wrote ace2k, the firmware that makes background swaps in multi mode possible, and let us ship his flasher. **[physicsG](https://github.com/physicsG)** built the Bowden path calibration, and **[Tareku99](https://github.com/Tareku99)** brought multiACE into the paxx Extended Firmware as a ready-made package, organised its macros in Fluidd and Mainsail and opened it up for generic USB adapters. Thank you, all of you. Every contribution is named below, right where it appears.
 
 **New look.** Redesigned web UI with Dark, Light and the previous Classic style, switchable in the Config tab.
+
+
+**Drivers**
+
+- **One driver per changer.** Each one can be switched on or off. Want to bring another filament changer to multiACE+? The [driver guide](multiace/docs/DRIVER_GUIDE.md) shows how, using the CFS Nano as the example. New drivers are very welcome as pull requests.
+- **Devices tab.** Every unit gets a fixed place, MMU 1 to 4, and keeps it when you plug it into another USB port. Give your units names, take one out, or press *Locate* to see which one is which. A unit that is missing keeps its place and its spools.
+- **Up to four units, mixed** in any combination of the drivers below.
 
 **Slicer integration**
 - Upload the plain slicer file to the web UI. The preflight matches the slicer colours to the spools that are loaded, plans the swaps (or suggests a better loadout), shows the estimate and starts the print.
