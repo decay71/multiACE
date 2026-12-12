@@ -1099,7 +1099,11 @@ class Harness:
         # The build tag moves with every stamped commit and the version
         # with every release; neither is behaviour.
         text = text.replace(self.A.MULTIACE_BUILD_TAG, '<build>')
-        text = text.replace(self.A.MULTIACE_VERSION, '<version>')
+        # Only in the banner: a bare replace also hit firmware strings
+        # that happen to contain the version (V2.0.0-shim at 2.0.0).
+        for pre in ('multiACE+ v', 'Version '):
+            text = text.replace(pre + self.A.MULTIACE_VERSION + ' ',
+                                pre + '<version> ')
         # core= hashes the helper modules on disk, i.e. it moves with every
         # edit to any of them (R0 banner line).
         text = text.replace(self._core_sha, '<core>')
