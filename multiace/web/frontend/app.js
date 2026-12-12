@@ -3275,15 +3275,15 @@ createApp({
       (acefwAce2k.value.versions || []).filter(v => v.download));
     const acefwProjects = computed(() => {
       if (acefwIsV1.value) return [];
-      const projects = [];
-      if (!acefwIsAce2kUnit.value)
-        projects.push({id: "open", name: "ACE2-Open", releases: acefwOpenReleases.value});
-      projects.push({id: "ace2k", name: "ace2k", releases: acefwDownloads.value});
-      return projects;
+      return [
+        {id: "open", name: "ACE2-Open", releases: acefwOpenReleases.value,
+         disabled: acefwIsAce2kUnit.value},
+        {id: "ace2k", name: "ace2k", releases: acefwDownloads.value},
+      ];
     });
     const acefwProjectId = ref("");
     const acefwProject = computed(() =>
-      acefwProjects.value.find(project => project.id === acefwProjectId.value));
+      acefwProjects.value.find(project => project.id === acefwProjectId.value && !project.disabled));
     function acefwChooseSource(projectId) {
       if (firmwareWorking.value || acefwProjectId.value === projectId) return;
       acefwProjectId.value = projectId;

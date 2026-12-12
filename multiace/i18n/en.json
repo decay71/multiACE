@@ -224,6 +224,7 @@
       "acefw_source_label": "Firmware source",
       "acefw_result_file": "File: {name}",
       "acefw_local_file": "Local firmware file",
+      "acefw_open_restore_hint": "This unit runs ace2k. To switch to ACE2-Open, first restore factory firmware 1.1.31 using Local firmware file. Once the unit reconnects, reopen Firmware Update and select ACE2-Open.",
       "acefw_browse": "Choose file",
       "acefw_file": "Choose firmware (.bin / .swu)",
       "acefw_check_file": "Check file",
