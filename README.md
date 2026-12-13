@@ -1,3 +1,9 @@
+
+
+> [!NOTE]
+> **A personal note.** 2.0.0 is the last release this year: from December 12 to the end of the year I'm on Christmas holiday, so there is no support from me until next year. Until then, only collaborators can open issues here.
+
+
 # multiACE+
 
 **Multi-MMU support for Snapmaker U1 and Klipper**
@@ -9,10 +15,6 @@
 [![Get the Cable](cablebutton.png)](https://postapocalyptic-diy.com/shop/) [![Buy on eBay](ebaybutton.png)](https://www.ebay.de/itm/820434889140)
 
 [![Guides & Downloads](visitbutton.png)](https://postapocalyptic-diy.com/multiace/)
-
-
-> [!NOTE]
-> **A personal note.** 2.0.0 is the last release this year: from December 12 to the end of the year I'm on Christmas holiday, so there is no support from me until next year. Until then, only collaborators can open issues here.
 
 
 
