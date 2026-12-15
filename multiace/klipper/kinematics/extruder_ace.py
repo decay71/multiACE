@@ -29,6 +29,9 @@ VALID_NOZZLE_DIAMETERS = [0.2, 0.4, 0.6, 0.8]
 # printer down on the first FLOW_RESET_K. Everything below is
 # version-tolerant: on 1.5.x the volume type simply reads 'standard', which
 # is correct there (high_flow cannot be declared before 1.6.0).
+# 2.2.0 stock sync: MOVE_TO_MANUAL_CLEAN_NOZZLE_POSITION_<extruder> (called
+# by stock INNER_PAUSE WRAPHEAD=1), the flow K reset after a nozzle change
+# (only where flow_calibrator has it) and no switch line when parking.
 VALID_NOZZLE_VOLUME_TYPES = ['standard', 'high_flow']
 NOZZLE_CONFIG_DEFAULT = {
     "diameter": 0.4,
@@ -546,6 +549,9 @@ class PrinterExtruder:
             self.printer.lookup_object('gcode').register_command(pick_command, self.cmd_PICK_EXTRUDER)
             tmp_command = "MOVE_TO_XY_IDLE_POSITION_{}".format(self.name).upper()
             self.printer.lookup_object('gcode').register_command(tmp_command, self.cmd_MOVE_TO_XY_IDLE_POSITION)
+            # Stock 2.2.0: INNER_PAUSE WRAPHEAD=1 moves the head here.
+            tmp_command = "MOVE_TO_MANUAL_CLEAN_NOZZLE_POSITION_{}".format(self.name).upper()
+            self.printer.lookup_object('gcode').register_command(tmp_command, self.cmd_MOVE_TO_MANUAL_CLEAN_NOZZLE_POSITION)
 
         self.switch_accel = config.getfloat('switch_accel', 5000., above=0.)
         self.retry_switch_limit = config.getint('retry_switch_limit', 3, minval=0)
@@ -1175,10 +1181,26 @@ class PrinterExtruder:
                     raise web_request.error("extruder %d not found" % extruder_index)
             for ex in targets:
                 ex._set_nozzle_diameter(diameter)
+                self._reset_flow_k(getattr(ex, 'extruder_index', None))
             web_request.send({'state': 'success'})
         except Exception as e:
             logging.error(f'failed to set nozzle diameter: {str(e)}')
             web_request.send({'state': 'error', 'message': str(e)})
+
+    def _reset_flow_k(self, extruder_index):
+        # Stock 2.2.0 resets the calibrated flow K after a nozzle change.
+        # flow_calibrator.reset_calibrate_k exists only from 2.2.0, so an
+        # older stock skips it silently.
+        if extruder_index is None:
+            return
+        flow_calibrator = self.printer.lookup_object('flow_calibrator', None)
+        fn = getattr(flow_calibrator, 'reset_calibrate_k', None)
+        if fn is None:
+            return
+        try:
+            fn(extruder_index)
+        except Exception:
+            logging.exception("[extruder] failed to reset flow k")
 
     cmd_SET_NOZZLE_DIAMETER_help = "Set the persisted nozzle diameter for this extruder"
     def cmd_SET_NOZZLE_DIAMETER(self, gcmd):
@@ -1259,6 +1281,7 @@ class PrinterExtruder:
                     extruder_obj.nozzle_config_path,
                     extruder_obj.nozzle_config_info):
                 logging.error("failed to save nozzle properties")
+            self._reset_flow_k(extruder_index)
             web_request.send({'state': 'success'})
         except Exception as e:
             web_request.send({'state': 'error', 'message': str(e)})
@@ -1462,7 +1485,9 @@ class PrinterExtruder:
                     gcode.run_script_from_command("G28")
             toolhead.wait_moves()
             self.activating_move = True
-            gcmd.respond_info("{} -> {}".format(toolhead.get_extruder().name, self.name))
+            if action != 'PARK':
+                gcmd.respond_info("{} -> {}".format(
+                    toolhead.get_extruder().name, self.name))
             forced_skip = False
             retry_extruder_id = None
             for i in range(10):
@@ -1852,6 +1877,64 @@ class PrinterExtruder:
 
         if not gcode_move_status['absolute_coordinates']:
             gcode_move.absolute_coord = False
+
+    def cmd_MOVE_TO_MANUAL_CLEAN_NOZZLE_POSITION(self, gcmd):
+        gcode_move = self.printer.lookup_object('gcode_move')
+        toolhead = self.printer.lookup_object('toolhead')
+        current_extruder = toolhead.get_extruder()
+        target_x = gcmd.get_float('X', 135.0)
+        target_y = gcmd.get_float('Y', 5.0)
+        target_z = gcmd.get_float('Z', None)
+        speed = gcmd.get_float('SPEED', 300.)
+        accel = gcmd.get_float('ACCEL', None)
+        need_wait_move = gcmd.get_int('WAIT_MOVE', 0)
+
+        if need_wait_move:
+            toolhead.wait_moves()
+
+        if not self.check_xy_homing():
+            raise gcmd.error("Activate extruder must home XY first")
+
+        if current_extruder is None:
+            raise gcmd.error("Activate extruder must select extruder first")
+
+        pos = toolhead.get_position()
+        y_idle_position = current_extruder.y_idle_position
+        if target_z is None:
+            target_z = pos[2]
+
+        if target_y > y_idle_position:
+            raise gcmd.error(f"Target Y position must be less than {y_idle_position}")
+
+        gcode_move_status = gcode_move.get_status()
+        gcode_move.absolute_coord = True
+        old_accel = toolhead.max_accel
+
+        try:
+            if accel is None:
+                accel = old_accel
+
+            if not ((abs(pos[0] - target_x) < 0.000001) and \
+                    (abs(pos[1] - target_y) < 0.000001) and \
+                    (abs(pos[2] - target_z) < 0.000001)):
+                toolhead.max_accel = accel
+                toolhead._calc_junction_deviation()
+                toolhead.manual_move([None, None, target_z], speed)
+                if pos[1] > y_idle_position:
+                    toolhead.manual_move([None, y_idle_position, None], speed)
+                    toolhead.manual_move([target_x, target_y, None], speed)
+                else:
+                    toolhead.manual_move([target_x, target_y, None], speed)
+
+        except Exception as e:
+            raise gcmd.error("MOVE_TO_MANUAL_CLEAN_NOZZLE_POSITION failed: %s" % (e,))
+
+        finally:
+            toolhead.max_accel = old_accel
+            toolhead._calc_junction_deviation()
+            toolhead.wait_moves()
+            if not gcode_move_status['absolute_coordinates']:
+                gcode_move.absolute_coord = False
 
     def cmd_INNER_APPLY_FLOW_K(self, gcmd):
         apply = gcmd.get_int('APPLY', None)

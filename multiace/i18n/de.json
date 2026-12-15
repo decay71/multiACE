@@ -225,6 +225,7 @@
       "acefw_source_label": "Firmwarequelle",
       "acefw_result_file": "Datei: {name}",
       "acefw_local_file": "Lokale Firmwaredatei",
+      "acefw_open_restore_hint": "Diese Einheit läuft mit ace2k. Für ACE2-Open zuerst die Werksfirmware 1.1.31 über „Lokale Firmwaredatei“ zurückspielen. Sobald die Einheit wieder verbunden ist, das Firmware-Update erneut öffnen und ACE2-Open wählen.",
       "acefw_browse": "Datei auswählen",
       "acefw_file": "Firmware wählen (.bin / .swu)",
       "acefw_check_file": "Datei prüfen",
