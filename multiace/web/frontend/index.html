@@ -3114,18 +3114,22 @@ reboot</pre>
             </details>
             <div v-if="candidate && acefwActiveCandidate === candidate" class="acefw-card acefw-inline">
               <div class="acefw-body">
-                <fieldset v-if="acefwProjects.length" class="acefw-choices acefw-source-picker" :disabled="firmwareWorking">
+                <fieldset v-if="acefwProjects.length" class="acefw-choices acefw-source-picker" :disabled="firmwareWorking"
+                          :aria-describedby="acefwIsAce2kUnit ? 'acefw-open-restore-hint' : null">
                   <legend>{{ t('ui.config.acefw_source_label') }}</legend>
                   <label>
-                    <input type="radio" name="acefw-source" :checked="!acefwProjectId" @change="acefwChooseSource('')">
+                    <input type="radio" name="acefw-source" :checked="!acefwProject" @change="acefwChooseSource('')">
                     {{ t('ui.config.acefw_local_file') }}
                   </label>
                   <label v-for="project in acefwProjects" :key="project.id">
-                    <input type="radio" name="acefw-source" :checked="acefwProjectId === project.id"
+                    <input type="radio" name="acefw-source" :checked="acefwProject?.id === project.id" :disabled="project.disabled"
                            @change="acefwChooseSource(project.id)">
                     {{ project.name }}
                   </label>
                 </fieldset>
+                <p v-if="acefwIsAce2kUnit" id="acefw-open-restore-hint" class="muted small">
+                  {{ t('ui.config.acefw_open_restore_hint') }}
+                </p>
                 <a v-if="!acefwIsV1" class="small" href="https://github.com/decay71/multiACE/blob/main/multiace/docs/ACE2_FLASH.md"
                    target="_blank" rel="noopener">{{ t('ui.config.acefw_guide') }}</a>
                 <div class="acefw-source-content">
@@ -3179,7 +3183,6 @@ reboot</pre>
                 </fieldset>
                 <p v-if="acefwCanPatch && acefw.patchToOpen"
                    class="muted small acefw-danger">{{ t('ui.config.acefw_patch_warn2') }}</p>
-                <p v-if="acefwMode === 'ace2k_back'" class="muted small">{{ t('ui.config.acefw_ace2k_back') }}</p>
                 <p v-if="acefwIsV1" class="muted small">{{ t('ui.config.acefw_gen1_note') }}</p>
               </div>
               <div v-if="acefw.fileName" class="acefw-result">
