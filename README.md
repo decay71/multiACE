@@ -2,6 +2,7 @@
 
 > [!NOTE]
 > **A personal note.** 2.0.0 is the last release this year: from December 12 to the end of the year I'm on Christmas holiday, so there is no support from me until next year. Until then, only collaborators can open issues here.
+( I made one exception for the new stock firmware 2.2.0: 2.01 brings multiACE in line with it :) )
 
 
 # multiACE+
@@ -53,8 +54,9 @@ Send a sliced file from OrcaSlicer straight to the printer and assign it in the 
 - **More slicer integrations**: other OrcaSlicer plugins such as Dragg30's multiACE Bridge, and Snapmaker Orca forks like [FOrca Slicer](https://github.com/jiyang1018/FOrcaSlicer).
 
 
-## What's new in 2.00
+## What's new in 2.01
 
+- Firmware 2.2.0 patches
 - Load: waits for a tag only when the spool has one (#304)
 - Swap: the swap temperature uses the tip forming loadtemp instead of the database value (#306)
 - Status: dryer remaining time shown in minutes instead of seconds (#307)
