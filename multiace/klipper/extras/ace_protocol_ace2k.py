@@ -380,6 +380,13 @@ SPEED_MAX_MM_S = 70.0
 MOVE_MAX_MM = 2000.0
 # The follow's speed (ace2k's own default assist_speed).
 FOLLOW_SPEED_MM_S = 50.0
+# ace2k_feed_start is not idempotent: a unit that acknowledged the block
+# but answers late must not get the start a second time (it would refuse
+# the copy as busy). The answer gets this long, and a start that still has
+# none is looked up in the next feed report (its seq is the unit's last
+# accepted start) for up to FEED_START_CONFIRM_S.
+FEED_START_TIMEOUT = 1.5
+FEED_START_CONFIRM_S = 2.5
 # A feed longer than this is the load push through the bowden (free_tip:
 # nothing holds the front tip); a shorter one is a press into the gears.
 FREE_TIP_MIN_MM = 100.0
@@ -1711,18 +1718,63 @@ class Ace2kLink(object):
             return None, 'no_feed_start'
         self._check_stop_end(lane)
         seq = self._next_seq(lane)
-        ans = self._call('ace2k_feed_start', 'ace2k_feed_start_response',
-                         lane=lane, mode=mode,
-                         length_um=int(round(max(0.0, length_mm) * 1000.0)),
-                         speed_um_s=self._speed_um(speed_mm_s), seq=seq,
-                         free_tip=1 if free_tip else 0)
+        ans = self._xfer(self.dictionary.encode(
+            'ace2k_feed_start', lane=lane, mode=mode,
+            length_um=int(round(max(0.0, length_mm) * 1000.0)),
+            speed_um_s=self._speed_um(speed_mm_s), seq=seq,
+            free_tip=1 if free_tip else 0),
+            'ace2k_feed_start_response', timeout=FEED_START_TIMEOUT,
+            again=False)
         if ans is None:
+            if self._start_took(lane, seq):
+                logging.info(self._lp + 'feed start on lane %d (seq %d) got '
+                             'no answer, but the unit reports it as its '
+                             'last start - taken as accepted' % (lane, seq))
+                self._lane_seq[lane] = seq
+                return seq, 'ok'
             return None, 'unanswered'
         if ans.get('accepted'):
             self._lane_seq[lane] = seq
             return seq, 'ok'
         reason = int(ans.get('reason', -1))
         return None, REFUSAL_NAMES.get(reason, 'reason_%d' % reason)
+
+    def _start_took(self, lane, seq):
+        """True when a feed report that came after the start names seq as
+        the lane's last accepted start."""
+        t0 = self._now()
+        deadline = t0 + FEED_START_CONFIRM_S
+        while True:
+            feed = self._feed
+            if feed is not None and feed[0] >= t0:
+                seqs = feed[1].get('seq', b'')
+                return lane < len(seqs) and int(seqs[lane]) == int(seq)
+            if self._now() >= deadline:
+                return False
+            self._pump(0.2)
+
+    def _adopt_running_follow(self, lane):
+        """A follow start refused as busy while the unit reports the lane
+        following: that follow is ours (only the host starts one), e.g.
+        from a start whose answer never came. Take it over: (seq, 'ok'),
+        else None."""
+        feed = self._feed if self._fresh(self._feed) else None
+        if feed is None:
+            self._pump(1.2)
+            feed = self._feed if self._fresh(self._feed) else None
+        if feed is None:
+            return None
+        modes = feed[1].get('mode', b'')
+        seqs = feed[1].get('seq', b'')
+        if lane >= len(modes) or lane >= len(seqs) \
+                or MODE_NAMES.get(modes[lane]) != 'following':
+            return None
+        seq = int(seqs[lane])
+        self._lane_seq[lane] = seq
+        logging.info(self._lp + 'follow start on lane %d refused busy, but '
+                     'the unit already follows there (seq %d) - taken over'
+                     % (lane, seq))
+        return seq, 'ok'
 
     def _stop_lane(self, lane):
         """Send ace2k_feed_stop: True once the unit took it, None when it
@@ -1744,6 +1796,10 @@ class Ace2kLink(object):
             self._clear_lane(lane, 'follow start')
             seq, why = self._start(lane, FEED_MODES['follow'], 0.0,
                                    FOLLOW_SPEED_MM_S)
+        if seq is None and why == 'busy':
+            took = self._adopt_running_follow(lane)
+            if took is not None:
+                seq, why = took
         if seq is not None:
             self._follow[lane] = seq
             self._follow_t0[lane] = self._now()
