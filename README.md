@@ -36,7 +36,7 @@ Send a sliced file from OrcaSlicer straight to the printer and assign it in the 
 
 ### Drivers
 - **Creality CFS Nano** (opt-in): a cheap four-slot unit on a USB adapter. It knows which slots hold filament, loads, unloads and runs freely while printing.
-- **ace2k** (opt-in): [tobecwb's ace2k firmware](https://github.com/tobecwb/ace2k) for the ACE 2 Pro, with feed assist that follows the extruder, tag reading, the dryer and lanes that move on their own. That makes background swaps possible in multi mode. Flash it from the Devices tab.
+- **ace2k** (opt-in): [tobecwb's ace2k firmware](https://github.com/tobecwb/ace2k) for the ACE 2 Pro, with feed assist that follows the extruder, tag reading, the dryer and lanes that move on their own. That makes background swaps possible in multi mode. READS BAMBU SPOOLS. Flash it from the Devices tab.
 
 ### Easy to start
 - **Ready-made cable** from the [shop](https://postapocalyptic-diy.com/shop/): no soldering, no hunting for adapters.
