@@ -1748,7 +1748,9 @@ BG_INITIAL_LOAD = True
 #     T that releases the head.
 # 15: the file carries what it takes to restore the slicer export (inline
 #     restore marks, RESTORE_* below), so it can be processed again.
-PP_FORMAT_VERSION = 15
+# 16: a print that loads no head (head mode, feeders only) carries the
+#     processed mark without an auto-load block.
+PP_FORMAT_VERSION = 16
 
 # Written by both rewrites right after the pre-body tool select. A one-colour
 # export has no tool change in the body (Orca writes no change_filament_gcode
@@ -5158,6 +5160,17 @@ def inject_auto_load_to_file(in_path, out_path, progress=None, only_heads=None,
                                 'FORCE=1 TEMP=%d\n'
                                 % (first_seen_head, int(round(prime_temp))))
         inject_block.append('; multiACE auto-load: end\n')
+    else:
+        # Nothing to load here (head mode, every printing head is a feeder):
+        # no auto-load block, but the file is processed all the same. The
+        # mark alone keeps a second run from processing it again and lets
+        # the Orca plugin see a finished file; without the auto-load lines
+        # the printer treats it like a file without own loads (feeders run
+        # stock, flow calibration stays where the slicer put it).
+        inject_block.append('; multiACE processed: format=%d\n'
+                            % PP_FORMAT_VERSION)
+        if anchor_line_no is None:
+            anchor_line_no = 0
 
     seen = 0
     last_pr = 0

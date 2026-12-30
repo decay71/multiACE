@@ -135,7 +135,7 @@ def test_every_plan_restores_the_export(pf, tmp_path, name, ctx, body):
     box["ctx"] = ctx
     rep = _upload(c, SAMPLE.read_bytes())
     out = _print(c, rep, **body)
-    assert "; multiACE processed: format=15" in out
+    assert "; multiACE processed: format=%d" % _pp().PP_FORMAT_VERSION in out
     assert "; multiACE original: sha1=" in out
     assert _restore(tmp_path, out) == ORIGINAL
 
