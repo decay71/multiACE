@@ -85,7 +85,7 @@ REASONS = {
     'calibration_feed': 'chunked: 500 mm then 100 mm steps, the position '
                         'from the lane encoder or the time; single: one feed '
                         'to the sensor, the unit reports the distance (CFS '
-                        'Nano wheel)',
+                        'Nano wheel, ace2k lane encoder)',
     'locate_method': 'the ACE 2 blinks its LEDs (FLASH_LED), the ACE Pro '
                      'has none and jogs a slot',
     'lanes_concurrent': 'V1 serialises lanes; for the ACE 2 it is open',

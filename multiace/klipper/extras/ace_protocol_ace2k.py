@@ -2042,6 +2042,20 @@ class Ace2kLink(object):
                              're-armed after the move (%s)' % (lane, res))
                 self._note_follow_lost(lane, res)
 
+    def _running_motion(self, job):
+        """Motion report of a running job. The end events book a piece
+        only when it ends, so the distance of the running piece is added
+        from the lane encoder (read once a second): the calibration reads
+        the distance while the feed runs, like on the CFS Nano."""
+        out = self._motion_of(job, True)
+        enc0 = job.get('enc0')
+        if (enc0 is not None and self._fresh(self._enc)
+                and self._enc[0] > job.get('t0', 0.0)):
+            ran = abs(self._enc[1][job['slot']] - enc0) / 1000.0
+            ran = min(ran, float(job.get('piece', ran)))
+            out['mm'] = round(float(job['done']) + ran, 1)
+        return out
+
     @staticmethod
     def _motion_of(job, running):
         out = {'seq': int(job['mseq']), 'slot': int(job['slot']),
@@ -2921,7 +2935,7 @@ class Ace2kLink(object):
             # only shows the newest one.
             job = self._jobs.get(lane)
             if job is not None and not job.get('auto'):
-                slot['motion'] = self._motion_of(job, True)
+                slot['motion'] = self._running_motion(job)
             elif self._lane_motion[lane] is not None:
                 slot['motion'] = dict(self._lane_motion[lane])
         if self._tag_reads:
@@ -2932,7 +2946,7 @@ class Ace2kLink(object):
         if host_jobs:
             out['status'] = 'busy'
             job = max(host_jobs, key=lambda j: j['mseq'])
-            out['motion'] = self._motion_of(job, True)
+            out['motion'] = self._running_motion(job)
         elif self._last_motion is not None:
             out['motion'] = dict(self._last_motion)
         if out['status'] == 'busy':
@@ -3038,7 +3052,7 @@ class AceProtocolAce2k(AceProtocol):
         'has_stable_id': True,
         'freewheel_print_mode': False,
         'locate_method': 'led',
-        'calibration_feed': 'chunked',
+        'calibration_feed': 'single',
         'host_tag_session': True,
         'buffer_relax': True,
         # stop_feed_assist ends the follow; the ACE Pro's 5 mm rollback

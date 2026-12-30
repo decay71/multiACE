@@ -34,7 +34,7 @@ from .ace_spool import (SpoolMixin, SPOOLLINK_RESOLVE_METHOD,
                         SPOOLLINK_STARTUP_CHECK_DELAY)
 from .ace_resistance import ResistanceMixin, RESISTANCE_STRIKE_CLEAR_READS
 
-MULTIACE_VERSION = "2.01.1"
+MULTIACE_VERSION = "2.02"
 # Virtual slicer tools: T4..T31 (stock LOGICAL_EXTRUDER_NUM is 32). T0-T3
 # are the heads as loaded; tool n >= 4 = ACE (n-4)//4, slot (n-4)%4 (the
 # same numbering BMCU-Klipper uses on the U1).
@@ -87,7 +87,7 @@ THREAD_JOIN_TIMEOUT = 0.05
 # external host can detect engine capability. Additive changes do not bump it.
 ACE_API_VERSION = 1
 
-MULTIACE_BUILD_TAG = "fe915fd9"
+MULTIACE_BUILD_TAG = "27d185e4"
 MULTIACE_BUNDLE_SHA1 = "59deb52"
 # The klipper modules OUTSIDE the bundle sha (ace.py and its helpers), the
 # fixed order the banner's core= value hashes them in. Computed on disk at
@@ -13665,9 +13665,22 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
         try:
             return {'seq': int(m.get('seq')), 'kind': str(m.get('kind')),
                     'mm': float(m.get('mm') or 0.0),
-                    'running': bool(m.get('running'))}
+                    'running': bool(m.get('running')),
+                    'stop': m.get('stop'), 'why': m.get('why')}
         except (TypeError, ValueError):
             return None
+
+    def _calibration_unit_feed_end(self, idx, move):
+        """The unit's report of this feed once it has ended (units with a
+        motion report), else None."""
+        seq0 = move.get('motion_seq0')
+        if seq0 is None:
+            return None
+        m = self._calibration_motion(idx)
+        if (m is None or m['running'] or m['kind'] != 'feed'
+                or m['seq'] <= seq0):
+            return None
+        return m
 
     def _calibration_unit_still_moving(self, idx, elapsed, expected):
         """True while the unit reports its motion as running (units with a
@@ -14051,9 +14064,11 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                     self._calibration_verify_hold_toolhead(eventtime)
                 else:
                     self._calibration_fail(
-                        'toolhead sensor not reached within the %d mm '
-                        'margin (calibrated %d mm) - recalibrate this route'
-                        % (int(c.get('verify_search_mm') or 0), load))
+                        'toolhead sensor not reached after %d mm (measured '
+                        'route %d mm, load length %d mm) - this route is '
+                        'longer, recalibrate it'
+                        % (position, load,
+                           load + int(c.get('verify_search_mm') or 0)))
                     self._calibration_timer = None
                 return False
             # One continuous move to just short of the calibrated endpoint,
@@ -14356,7 +14371,12 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             # The cached status can still read ready immediately after a
             # command is queued. Never complete a chunk until enough motion
             # time has elapsed for the heartbeat to observe busy -> ready.
-            if ready and elapsed >= max(0.15, expected * 0.80):
+            # A unit with a motion report says itself when the feed ended
+            # (a stop on an obstacle ends long before the commanded time).
+            ended = (state == 'feeding' and ready and elapsed >= 0.15
+                     and self._calibration_unit_feed_end(idx, move)
+                     is not None)
+            if ended or (ready and elapsed >= max(0.15, expected * 0.80)):
                 # A forward jog is a correction, not a measurement - keep it
                 # out of the retract decoder span.
                 if state == 'homing':
@@ -14373,18 +14393,39 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
                 if state == 'feeding':
                     c['commanded_feed_mm'] = int(
                         c.get('commanded_feed_mm', 0)) + int(move['length'])
-                    # A chunk the ACE cut short counts as what the encoder
-                    # saw, not as what was asked for.
+                    # A chunk the ACE cut short counts as what the unit
+                    # measured, not as what was asked for.
+                    end = self._calibration_unit_feed_end(idx, move)
+                    if end is not None:
+                        c['position_source'] = 'wheel'
+                        travel = min(float(move['length']), end['mm'])
+                    elif (move.get('dec') is not None
+                            or move.get('single')):
+                        travel = self._calibration_move_travel(
+                            move, eventtime)
+                    else:
+                        travel = float(move['length'])
                     c['feed_travel_mm'] = (
-                        float(c.get('feed_travel_mm') or 0.0)
-                        + (self._calibration_move_travel(move, eventtime)
-                           if (move.get('dec') is not None
-                               or move.get('single'))
-                           else float(move['length'])))
+                        float(c.get('feed_travel_mm') or 0.0) + travel)
                     self._calibration_move = None
-                    if c['commanded_feed_mm'] >= c['max_feed_mm']:
+                    reached = int(round(c['feed_travel_mm']))
+                    if (end is not None
+                            and end.get('stop') not in (None, 'distance')):
+                        # The unit stopped the feed itself (blocked, slip):
+                        # another feed runs into the same obstacle.
                         self._calibration_fail(
-                            'toolhead sensor not reached before feed limit')
+                            'MMU %d stopped the feed after %d mm (%s) - '
+                            'toolhead sensor not reached, check the path'
+                            % (self._disp(idx), reached,
+                               end.get('why') or end.get('stop')))
+                        self._calibration_timer = None
+                        return self.reactor.NEVER
+                    if (c['commanded_feed_mm'] >= c['max_feed_mm']
+                            or reached >= int(c['max_feed_mm'])):
+                        self._calibration_fail(
+                            'toolhead sensor not reached after %d mm '
+                            '(limit %d mm)'
+                            % (reached, int(c['max_feed_mm'])))
                         self._calibration_timer = None
                         return self.reactor.NEVER
                     return eventtime + 0.05
@@ -14495,10 +14536,11 @@ class MultiAce(DisplayMixin, SpoolMixin, SwapMixin, SettingsMixin,
             'method': method,
             'next_decoder_sample': eventtime, 'error': None,
         }
-        if kind == 'feed' and single:
+        if kind == 'feed' and (single or self._unit_reports_moves(idx)):
             prev = self._calibration_motion(idx)
-            move.update({'single': True, 'samples': [],
-                         'motion_seq0': prev['seq'] if prev else -1})
+            move['motion_seq0'] = prev['seq'] if prev else -1
+            if single:
+                move.update({'single': True, 'samples': []})
         self._calibration_move = move
         try:
             self.send_request_to(idx, {
